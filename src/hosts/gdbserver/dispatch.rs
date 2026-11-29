@@ -346,6 +346,10 @@ impl Server<'_> {
                 written(|reply| info.write(reply))
             }
             Request::File(file) => written(|reply| self.file(file).write(reply)),
+            // Not offered in `qSupported`, so a client sends none of them.
+            Request::PassSignals(_)
+            | Request::ProgramSignals(_)
+            | Request::DisableRandomization(_) => status(Status::Unsupported),
             Request::Unknown(_) => status(Status::Unsupported),
         })
     }

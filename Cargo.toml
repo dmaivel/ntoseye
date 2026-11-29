@@ -60,7 +60,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 subtle = "2.6"
 indexmap = "2.14.0"
-gdb-remote = "0.1"
+gdb-remote = "0.2"
 # Published with the same version, before this crate.
 ntoseye-macros = { version = "=0.53.0", path = "macros" }
 

@@ -864,9 +864,9 @@ dependencies = [
 
 [[package]]
 name = "gdb-remote"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ea50c7d9ae844f4038c5ff56c33b4ab4576568697aff61c58c0d3dd55f8b16a"
+checksum = "f3a4e02f442b26721c7aeb356372599d4d701fc4fd2797384f297223ffcac99a"
 
 [[package]]
 name = "generic-array"
