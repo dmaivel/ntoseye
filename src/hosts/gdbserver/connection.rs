@@ -242,6 +242,11 @@ mod tests {
     use super::{CONSOLE_CHUNK, Connection, HELD_WHILE_RUNNING, Incoming, PACKET_SIZE};
 
     const WAIT: Duration = Duration::from_millis(200);
+    /// How long to wait for a packet another thread is about to send:
+    /// `next` returns as soon as it comes, so this bounds only a failure.
+    /// A sleeping thread may wake well past its time on a loaded machine
+    /// (CI's macOS runners missed `WAIT` by more than the 150 ms it left).
+    const ON_ITS_WAY: Duration = Duration::from_secs(10);
 
     /// A server connection and the client's end of it.
     fn connected() -> (Connection, TcpStream) {
@@ -287,7 +292,7 @@ mod tests {
             late.write_all(&packet(b"?")).unwrap();
         });
         assert_eq!(
-            connection.next(WAIT).unwrap(),
+            connection.next(ON_ITS_WAY).unwrap(),
             Some(Incoming::Packet(b"?".to_vec()))
         );
         writer.join().unwrap();
