@@ -5064,7 +5064,7 @@ fn resuming_replants_the_module_traps_a_stop_dropped() {
 
 /// A live user-mode process behind a process server opens as a user-mode
 /// session: its threads are `~`'s, its registers are `r`'s, and the target is
-/// held at the server's first debug event until a run command.
+/// held at the attach's break-in until a run command.
 #[test]
 fn a_process_server_target_opens_as_a_live_user_session() {
     use crate::backend::dbgsrv::DbgsrvTarget;

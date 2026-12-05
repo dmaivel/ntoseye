@@ -119,6 +119,9 @@ define_methods! {
     DetachProcess = 16 => "DetachProcess",
     CreateProcessW = 17 => "CreateProcessW",
     CloseHandle = 21 => "CloseHandle",
+    /// `SetDebugObjectOptions`: whether the server's debug object kills or
+    /// detaches its processes when it closes (the connection goes).
+    SetDebugObjectOptions = 23 => "SetDebugObjectOptions",
     ReadVirtual = 26 => "ReadVirtual",
     WriteVirtual = 27 => "WriteVirtual",
     QueryVirtual = 28 => "QueryVirtual",

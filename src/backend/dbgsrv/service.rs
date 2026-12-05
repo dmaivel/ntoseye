@@ -33,6 +33,9 @@ pub const PROC_INFO_NO_SUSPEND: u32 = 0x0000_0001;
 
 /// `DEBUG_PROCESS_ONLY_THIS_PROCESS`.
 pub const DEBUG_PROCESS_ONLY_THIS_PROCESS: u32 = 0x0000_0002;
+/// `DEBUG_PROCESS_DETACH_ON_EXIT`: the server's debug object detaches its
+/// processes, rather than kill them, when it closes without detaching.
+pub const DEBUG_PROCESS_DETACH_ON_EXIT: u32 = 0x0000_0001;
 
 /// `S_FALSE`: the server's "nothing yet" for a timed-out wait.
 const S_FALSE: u32 = 0x0000_0001;
@@ -132,6 +135,9 @@ pub trait ProcessServer: Send {
     /// `flags`, in the server's current directory and environment.
     fn create_process(&mut self, command_line: &str, flags: u32) -> Result<CreatedProcess>;
     fn close_handle(&mut self, handle: u64) -> Result<()>;
+    /// Set the `DEBUG_PROCESS_*` options of the debug object the server
+    /// debugs this connection's processes with.
+    fn set_debug_object_options(&mut self, options: u32) -> Result<()>;
     /// Read into `buf`; returns the bytes the server read.
     fn read_virtual(&mut self, process: u64, address: u64, buf: &mut [u8]) -> Result<usize>;
     /// Write `buf`; returns the bytes the server wrote.
@@ -617,6 +623,15 @@ impl ProcessServer for RpcService {
         let mut body = Writer::new();
         body.write_u64(handle);
         self.call_ok(Method::CloseHandle, body, 0).map(drop)
+    }
+
+    fn set_debug_object_options(&mut self, options: u32) -> Result<()> {
+        let mut body = Writer::new();
+        // No debug object handle: the one the server attached with.
+        body.write_u64(0);
+        body.write_u32(options);
+        self.call_ok(Method::SetDebugObjectOptions, body, 0)
+            .map(drop)
     }
 
     fn read_virtual(&mut self, process: u64, address: u64, buf: &mut [u8]) -> Result<usize> {

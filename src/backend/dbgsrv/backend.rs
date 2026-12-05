@@ -31,8 +31,8 @@ use crate::base::types::VirtAddr;
 use super::client::{DbgsrvClient, DbgsrvUserMemory, OwnedHandle, ProcessHandle};
 use super::events::{self, DebugEvent};
 use super::service::{
-    DEBUG_PROCESS_ONLY_THIS_PROCESS, E_ACCESSDENIED, E_INVALIDARG, MAX_PROCESS_THREADS,
-    PROC_INFO_NO_SUSPEND,
+    DEBUG_PROCESS_DETACH_ON_EXIT, DEBUG_PROCESS_ONLY_THIS_PROCESS, E_ACCESSDENIED, E_INVALIDARG,
+    MAX_PROCESS_THREADS, PROC_INFO_NO_SUSPEND,
 };
 
 /// How long one `WaitForEvent` may take, so a Ctrl+C seen between polls can
@@ -175,6 +175,18 @@ impl DbgsrvBackend {
                             )),
                             other => other,
                         })?;
+                // The server kills a process its debugger leaves without
+                // detaching (a lost connection, a killed ntoseye); one the
+                // user was running before the attach should outlive that.
+                if let Err(error) = client
+                    .server()
+                    .set_debug_object_options(DEBUG_PROCESS_DETACH_ON_EXIT)
+                {
+                    progress(&format!(
+                        "dbgsrv: process {pid} will be killed if the connection is lost \
+                         (SetDebugObjectOptions failed: {error})"
+                    ));
+                }
                 (*pid, attached.handle, None)
             }
             DbgsrvTarget::Create { command_line } => {
@@ -242,9 +254,26 @@ impl DbgsrvBackend {
         }
         // The process's creation is already queued: it is the stop the target
         // sits at until a run command.
-        let stop = backend
+        let mut stop = backend
             .next_stop(ATTACH_EVENT_MS)?
             .ok_or_else(|| Error::Dbgsrv("attach produced no initial debug event".to_string()))?;
+        // An attach replays the process's creation and its loaded images
+        // before the break-in thread's breakpoint, which is where WinDbg
+        // stops: pass the replay, or the first `g` would only run into it.
+        if matches!(target, DbgsrvTarget::Attach { .. }) {
+            while stop.exception_code.is_none() && stop.process_exit.is_none() {
+                backend.client.server().continue_event(DBG_CONTINUE)?;
+                match backend.next_stop(ATTACH_EVENT_MS)? {
+                    Some(next) => stop = next,
+                    None => {
+                        return Err(Error::Dbgsrv(
+                            "attach produced no break-in after the process's replayed events"
+                                .to_string(),
+                        ));
+                    }
+                }
+            }
+        }
         backend.stop = Some(stop);
         backend.running = false;
         Ok(backend)

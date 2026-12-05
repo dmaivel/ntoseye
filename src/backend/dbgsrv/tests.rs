@@ -12,7 +12,7 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use zerocopy::{FromBytes, IntoBytes};
 
@@ -23,7 +23,7 @@ use crate::backend::dbg_backend::DebugBackend;
 use crate::backend::userlive::{MemoryBasicInformation, backend_thread_id};
 use crate::base::bytes::{read_u32, read_u64, write_u32, write_u64};
 use crate::base::error::{Error, Result};
-use crate::base::ntstatus::{STATUS_BREAKPOINT, STATUS_SINGLE_STEP};
+use crate::base::ntstatus::{DBG_CONTINUE, STATUS_BREAKPOINT, STATUS_SINGLE_STEP};
 
 use super::backend::{DbgsrvBackend, DbgsrvTarget};
 use super::client::DbgsrvClient;
@@ -37,8 +37,9 @@ use super::events::{
 use super::layout;
 use super::service::{
     AttachedProcess, CLOSE_PROC_THREAD_HANDLES, ConnectionInfo, CreatedProcess,
-    DEBUG_PROCESS_ONLY_THIS_PROCESS, E_ACCESSDENIED, E_INVALIDARG, GENERIC_CODE_BREAKPOINTS,
-    GENERIC_DATA_BREAKPOINTS, MAX_PROCESS_THREADS, ProcessServer, TargetInfo, ThreadRecord,
+    DEBUG_PROCESS_DETACH_ON_EXIT, DEBUG_PROCESS_ONLY_THIS_PROCESS, E_ACCESSDENIED, E_INVALIDARG,
+    GENERIC_CODE_BREAKPOINTS, GENERIC_DATA_BREAKPOINTS, MAX_PROCESS_THREADS, ProcessServer,
+    TargetInfo, ThreadRecord,
 };
 use super::wire::{
     CALL_LOCKED, CALL_NO_RETURN, CALL_RETURN, Call, Guid, Handshake, IID_USER_DEBUG_SERVICES,
@@ -60,6 +61,11 @@ const PEB: u64 = 0x7ff0_0000;
 const TEB: u64 = 0x7ff0_1000;
 /// The fake `CONTEXT`'s instruction pointer.
 pub(crate) const RIP: u64 = 0x0040_1000;
+/// Where an attach's break-in thread traps (`ntdll!DbgBreakPoint`).
+const BREAK_IN: u64 = 0x7ffa_0000_1000;
+/// How long the fake server answers empty waits before it gives up on a
+/// client that waits past the scripted events, so a test fails, not hangs.
+const IDLE_LIMIT: Duration = Duration::from_secs(5);
 
 /// A `CONTEXT` the fake server hands back: only the instruction pointer and
 /// the single-step flag are set, which is what the backend reads.
@@ -96,6 +102,12 @@ fn debug_event(code: u32, process_id: u32, thread_id: u32, payload: &[u8]) -> Ve
 
 /// The exception event the fake server reports for `code` at `address`.
 fn exception_event(code: u32, address: u64) -> Vec<u8> {
+    thread_exception_event(TID, code, address)
+}
+
+/// The exception event the fake server reports for `code` at `address` on
+/// thread `tid`.
+fn thread_exception_event(tid: u32, code: u32, address: u64) -> Vec<u8> {
     let info = ExceptionDebugInfo {
         record: ExceptionRecord64 {
             code,
@@ -109,12 +121,41 @@ fn exception_event(code: u32, address: u64) -> Vec<u8> {
         first_chance: 1,
         alignment: 0,
     };
-    debug_event(EXCEPTION_DEBUG_EVENT, PID, TID, info.as_bytes())
+    debug_event(EXCEPTION_DEBUG_EVENT, PID, tid, info.as_bytes())
 }
 
 /// The exception event the fake server reports for a breakpoint.
 fn breakpoint_event() -> Vec<u8> {
     exception_event(STATUS_BREAKPOINT, RIP)
+}
+
+/// The breakpoint an attach's break-in raises once the process's replayed
+/// events are passed: where an attach holds.
+fn break_in_event() -> Vec<u8> {
+    exception_event(STATUS_BREAKPOINT, BREAK_IN)
+}
+
+/// The fake process's creation, as an attach replays it.
+fn create_process_event() -> Vec<u8> {
+    debug_event(
+        CREATE_PROCESS_DEBUG_EVENT,
+        PID,
+        TID,
+        CreateProcessDebugInfo {
+            file: 0,
+            process_handle: PROCESS,
+            thread_handle: THREAD,
+            image_base: 0x0040_0000,
+            debug_info_offset: 0,
+            debug_info_size: 0,
+            teb: TEB,
+            start_address: RIP,
+            image_name: 0,
+            image_name_wide: 0,
+            alignment: [0; 6],
+        }
+        .as_bytes(),
+    )
 }
 
 /// The fake process's one thread running code, for a server that executes
@@ -161,6 +202,8 @@ pub(crate) struct FakeServer {
     /// The thread executing code, once [`Self::running_code`] says so;
     /// otherwise every event comes from `events`.
     cpu: Option<Mutex<FakeCpu>>,
+    /// Since when every wait found no event, if the last one found none.
+    idle_since: Mutex<Option<Instant>>,
 }
 
 impl FakeServer {
@@ -172,27 +215,14 @@ impl FakeServer {
         Self {
             arch,
             memory: Mutex::new(memory),
+            // An attach replays the process's creation, then the break-in
+            // traps (on the main thread here; Windows makes a thread for
+            // it): the client continues the first and holds at the second.
+            // A create holds at the creation, and the break-in is the first
+            // run's stop. The breakpoint is the run after that.
             events: Mutex::new(vec![
-                // The process's creation is the stop an attach lands on.
-                debug_event(
-                    CREATE_PROCESS_DEBUG_EVENT,
-                    PID,
-                    TID,
-                    CreateProcessDebugInfo {
-                        file: 0,
-                        process_handle: PROCESS,
-                        thread_handle: THREAD,
-                        image_base: 0x0040_0000,
-                        debug_info_offset: 0,
-                        debug_info_size: 0,
-                        teb: TEB,
-                        start_address: RIP,
-                        image_name: 0,
-                        image_name_wide: 0,
-                        alignment: [0; 6],
-                    }
-                    .as_bytes(),
-                ),
+                create_process_event(),
+                break_in_event(),
                 breakpoint_event(),
             ]),
             calls: Arc::new(Mutex::new(Vec::new())),
@@ -202,15 +232,16 @@ impl FakeServer {
             contexts: Arc::new(Mutex::new(Vec::new())),
             expected_password: None,
             cpu: None,
+            idle_since: Mutex::new(None),
         }
     }
 
-    /// Execute the process's code once its creation is reported: a
-    /// continue runs the thread from [`RIP`] to the next `int3`, or one
-    /// instruction with the single-step flag set, and reports what it hit,
-    /// with the context's pc on the `int3` as Windows reports it.
+    /// Execute the process's code once an attach's creation and break-in
+    /// are reported: a continue runs the thread from [`RIP`] to the next
+    /// `int3`, or one instruction with the single-step flag set, and reports
+    /// what it hit, with the context's pc on the `int3` as Windows reports it.
     pub(crate) fn running_code(mut self) -> Self {
-        self.events.get_mut().unwrap().truncate(1);
+        self.events.get_mut().unwrap().truncate(2);
         let memory = self.memory.get_mut().unwrap();
         for address in RIP..RIP + FAKE_CODE_SIZE {
             memory.insert(address, 0x90);
@@ -403,18 +434,35 @@ impl FakeServer {
                         drop(events);
                         self.execute()
                     } else {
+                        // A scripted event stops the thread a continue
+                        // released: it runs again on the next continue.
+                        if let Some(cpu) = &self.cpu {
+                            cpu.lock().unwrap().resumed = false;
+                        }
                         Some(events.remove(0))
                     }
                 };
+                let mut idle_since = self.idle_since.lock().unwrap();
                 match event {
                     Some(event) => {
+                        *idle_since = None;
                         let used = event.len().min(size);
                         out[..used].copy_from_slice(&event[..used]);
                         let at = (size + 3) & !3;
                         write_u32(&mut out, at, used as u32);
                     }
                     // S_FALSE: a timeout.
-                    None => return Vec::new(),
+                    None => {
+                        let since = *idle_since.get_or_insert_with(Instant::now);
+                        // Dropping the connection fails the client's wait.
+                        assert!(
+                            since.elapsed() < IDLE_LIMIT,
+                            "the client waited {IDLE_LIMIT:?} past the scripted events"
+                        );
+                        drop(idle_since);
+                        std::thread::sleep(Duration::from_millis(1));
+                        return Vec::new();
+                    }
                 }
             }
             s if s == stub_index(Method::InsertCodeBreakpoint) => {
@@ -422,6 +470,10 @@ impl FakeServer {
                 for (index, byte) in out.iter_mut().enumerate() {
                     *byte = index as u8;
                 }
+            }
+            s if s == stub_index(Method::SetDebugObjectOptions) => {
+                assert_eq!(body.len(), 12, "a reserved u64, then the options");
+                assert_eq!(out_size, 0, "an empty reply");
             }
             _ => {
                 assert_eq!(
@@ -672,6 +724,149 @@ fn a_client_attaches_reads_memory_and_takes_a_breakpoint_stop() {
     );
 }
 
+/// An attach holds where WinDbg does: at the break-in's breakpoint, with the
+/// process's replayed creation continued, so the first `g` runs the process
+/// on rather than only into the break-in.
+#[test]
+fn an_attach_holds_at_the_break_in_with_the_creation_continued() {
+    let server = Arc::new(FakeServer::new(Arch::Amd64));
+    let (client, handle) = connect(Arc::clone(&server));
+    let mut backend = DbgsrvBackend::connect(
+        Arc::new(client),
+        &DbgsrvTarget::Attach { pid: PID },
+        &mut |_| {},
+    )
+    .expect("an attach");
+    assert!(!backend.is_running());
+    let held = backend.wait_for_stop().expect("the held stop");
+    assert_eq!(held.exception_code, Some(STATUS_BREAKPOINT));
+    assert_eq!(held.program_counter, Some(BREAK_IN));
+    assert_eq!(held.thread_id.as_deref(), Some("1234"));
+    {
+        let calls = server.calls.lock().unwrap();
+        // Right after the attach, the server is told to detach, not kill,
+        // if the connection is lost.
+        let attach = calls
+            .iter()
+            .position(|(stub, _)| *stub == stub_index(Method::AttachProcess))
+            .expect("AttachProcess");
+        let (stub, body) = &calls[attach + 1];
+        assert_eq!(*stub, stub_index(Method::SetDebugObjectOptions));
+        assert_eq!(read_u64(body, 0), 0);
+        assert_eq!(read_u32(body, 8), DEBUG_PROCESS_DETACH_ON_EXIT);
+        let continues: Vec<(usize, u32)> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, (stub, _))| *stub == stub_index(Method::ContinueEvent))
+            .map(|(at, (_, body))| (at, read_u32(body, 0)))
+            .collect();
+        assert_eq!(continues.len(), 1, "only the creation is continued");
+        assert_eq!(continues[0].1, DBG_CONTINUE);
+        let last_wait = calls
+            .iter()
+            .rposition(|(stub, _)| *stub == stub_index(Method::WaitForEvent))
+            .expect("WaitForEvent");
+        assert!(
+            continues[0].0 < last_wait,
+            "the break-in is waited for after the creation is continued"
+        );
+    }
+
+    // The first run goes on to the next breakpoint, not into the break-in.
+    backend.continue_execution().expect("a resume");
+    let stop = backend.wait_for_stop().expect("a stop");
+    assert_eq!(stop.exception_code, Some(STATUS_BREAKPOINT));
+    assert_eq!(stop.program_counter, Some(RIP));
+
+    backend.prepare_for_exit(false).expect("a detach");
+    drop(backend);
+    handle.join().expect("the server thread");
+}
+
+/// A real attach replays the loaded images and makes a thread for the
+/// break-in before it traps: each is continued, the images and the thread
+/// are tracked, and the stop is held on the break-in thread.
+#[test]
+fn an_attach_passes_the_replayed_events_to_the_break_in_thread() {
+    const NTDLL: u64 = 0x7ffa_0000_0000;
+    const BREAK_IN_TID: u32 = 0x3333;
+    const BREAK_IN_THREAD: u64 = 0x3300;
+
+    let server = Arc::new(FakeServer::new(Arch::Amd64));
+    {
+        let mut events = server.events.lock().unwrap();
+        events.truncate(1); // keep CreateProcess
+        events.push(debug_event(
+            LOAD_DLL_DEBUG_EVENT,
+            PID,
+            TID,
+            LoadDllDebugInfo {
+                file: 0,
+                base: NTDLL,
+                debug_info_offset: 0,
+                debug_info_size: 0,
+                image_name: 0,
+                image_name_wide: 1,
+                alignment: [0; 6],
+            }
+            .as_bytes(),
+        ));
+        events.push(debug_event(
+            CREATE_THREAD_DEBUG_EVENT,
+            PID,
+            BREAK_IN_TID,
+            CreateThreadDebugInfo {
+                handle: BREAK_IN_THREAD,
+                teb: TEB + 0x2000,
+                start_address: BREAK_IN,
+            }
+            .as_bytes(),
+        ));
+        events.push(thread_exception_event(
+            BREAK_IN_TID,
+            STATUS_BREAKPOINT,
+            BREAK_IN,
+        ));
+    }
+    let (client, handle) = connect(Arc::clone(&server));
+    let mut backend = DbgsrvBackend::connect(
+        Arc::new(client),
+        &DbgsrvTarget::Attach { pid: PID },
+        &mut |_| {},
+    )
+    .expect("an attach");
+    let held = backend.wait_for_stop().expect("the held stop");
+    assert_eq!(held.exception_code, Some(STATUS_BREAKPOINT));
+    assert_eq!(held.program_counter, Some(BREAK_IN));
+    assert_eq!(
+        held.thread_id.as_deref(),
+        Some(backend_thread_id(BREAK_IN_TID).as_str())
+    );
+    let live = backend.live_state().with(Clone::clone);
+    assert!(
+        live.images.iter().any(|image| image.base == NTDLL),
+        "the replayed load is listed"
+    );
+    assert!(
+        live.threads.iter().any(|thread| thread.tid == BREAK_IN_TID),
+        "the break-in thread is tracked"
+    );
+    {
+        let calls = server.calls.lock().unwrap();
+        let continues: Vec<u32> = calls
+            .iter()
+            .filter(|(stub, _)| *stub == stub_index(Method::ContinueEvent))
+            .map(|(_, body)| read_u32(body, 0))
+            .collect();
+        // CreateProcess, LoadDll and CreateThread; not the break-in.
+        assert_eq!(continues, [DBG_CONTINUE; 3]);
+    }
+
+    backend.prepare_for_exit(false).expect("a detach");
+    drop(backend);
+    handle.join().expect("the server thread");
+}
+
 #[test]
 fn a_server_that_implements_code_breakpoints_removes_them_on_exit() {
     let server = Arc::new(FakeServer::new(Arch::Amd64).with_generic_code_breakpoints(false));
@@ -726,7 +921,7 @@ fn absorbed_events_continue_the_debuggee_and_sync_live_threads() {
             memory.insert(WIDE_ADDR + offset as u64, byte);
         }
         let mut events = server.events.lock().unwrap();
-        events.truncate(1); // keep CreateProcess
+        events.truncate(2); // keep CreateProcess and the break-in
         events.push(debug_event(
             CREATE_THREAD_DEBUG_EVENT,
             PID,
@@ -812,10 +1007,10 @@ fn absorbed_events_continue_the_debuggee_and_sync_live_threads() {
         .iter()
         .filter(|(stub, _)| *stub == stub_index(Method::ContinueEvent))
         .count();
-    // 2 explicit resumes + 4 absorbed events (CreateThread, two
-    // OutputDebugStrings, ExitThread) + the held breakpoint, continued before
-    // the detach.
-    assert_eq!(continues, 7, "absorbed events must be continued");
+    // The attach's CreateProcess + 2 explicit resumes + 4 absorbed events
+    // (CreateThread, two OutputDebugStrings, ExitThread) + the held
+    // breakpoint, continued before the detach.
+    assert_eq!(continues, 8, "absorbed events must be continued");
     assert!(
         calls
             .iter()
@@ -834,7 +1029,7 @@ fn another_processes_creation_handles_are_closed() {
     let server = Arc::new(FakeServer::new(Arch::Amd64));
     {
         let mut events = server.events.lock().unwrap();
-        events.truncate(1); // keep the CreateProcess stop
+        events.truncate(2); // keep CreateProcess and the break-in stop
         // The server also debugs another process (another session's): its
         // creation events are continued, and the handles it hands out are
         // closed because this client does not track that process.
@@ -961,6 +1156,14 @@ fn creating_a_process_uses_the_create_call_and_its_creation_stop() {
     assert_eq!(read_u32(options, 0), DEBUG_PROCESS_ONLY_THIS_PROCESS);
     assert!(options[4..16].iter().all(|byte| *byte == 0));
     assert!(options[16..].iter().all(|byte| *byte == 0));
+    // A process ntoseye made dies with a lost connection: only an attach
+    // asks the server to detach instead.
+    assert!(
+        !calls
+            .iter()
+            .any(|(stub, _)| *stub == stub_index(Method::SetDebugObjectOptions)),
+        "SetDebugObjectOptions on a create"
+    );
 }
 
 #[test]
@@ -1015,6 +1218,8 @@ struct MockServer {
     writes: Arc<Mutex<Vec<u64>>>,
     /// The process ids `DetachProcess` was called for.
     detached: Arc<Mutex<Vec<u32>>>,
+    /// The options every `SetDebugObjectOptions` set.
+    debug_object_options: Arc<Mutex<Vec<u32>>>,
 }
 
 impl MockServer {
@@ -1028,6 +1233,7 @@ impl MockServer {
             closed: Arc::new(Mutex::new(Vec::new())),
             writes: Arc::new(Mutex::new(Vec::new())),
             detached: Arc::new(Mutex::new(Vec::new())),
+            debug_object_options: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -1067,6 +1273,10 @@ impl ProcessServer for MockServer {
     }
     fn detach_process(&mut self, pid: u32) -> Result<()> {
         self.detached.lock().unwrap().push(pid);
+        Ok(())
+    }
+    fn set_debug_object_options(&mut self, options: u32) -> Result<()> {
+        self.debug_object_options.lock().unwrap().push(options);
         Ok(())
     }
     fn create_process(&mut self, _command_line: &str, _flags: u32) -> Result<CreatedProcess> {
@@ -1181,6 +1391,32 @@ fn a_mock_server_drives_the_backend_without_a_socket() {
     );
     // The attach succeeded before the open failed: the process is let go,
     // not left frozen under a debugger that is gone.
+    assert_eq!(*detached.lock().unwrap(), [PID]);
+}
+
+/// An attach whose break-in never comes fails the open rather than holding at
+/// a replayed event, and lets the process go.
+#[test]
+fn an_attach_without_a_break_in_fails_and_detaches() {
+    let info = TargetInfo {
+        machine_type: u32::from(IMAGE_FILE_MACHINE_AMD64),
+        processors: 1,
+        ..TargetInfo::default()
+    };
+    let mut server = MockServer::new(
+        info,
+        vec![ThreadRecord {
+            handle: THREAD,
+            tid: TID,
+        }],
+    );
+    server.events.push(create_process_event());
+    let detached = Arc::clone(&server.detached);
+    let client = Arc::new(DbgsrvClient::with_server(Box::new(server), info).expect("a client"));
+    let error = DbgsrvBackend::connect(client, &DbgsrvTarget::Attach { pid: PID }, &mut |_| {})
+        .err()
+        .expect("no break-in");
+    assert!(error.to_string().contains("no break-in"), "{error}");
     assert_eq!(*detached.lock().unwrap(), [PID]);
 }
 
@@ -1338,10 +1574,17 @@ fn handles_are_closed_on_replacement_duplicate_and_drop() {
         }
         .as_bytes(),
     ));
+    server.events.push(break_in_event());
     let closed = Arc::clone(&server.closed);
+    let debug_object_options = Arc::clone(&server.debug_object_options);
     let client = Arc::new(DbgsrvClient::with_server(Box::new(server), info).expect("a client"));
     let backend = DbgsrvBackend::connect(client, &DbgsrvTarget::Attach { pid: PID }, &mut |_| {})
         .expect("attach");
+    // The attach leaves the process running if the connection is lost.
+    assert_eq!(
+        *debug_object_options.lock().unwrap(),
+        [DEBUG_PROCESS_DETACH_ON_EXIT]
+    );
     // CreateProcess replaced PROCESS with EVENT_PROCESS and saw duplicate TID handle DUP_THREAD.
     assert_eq!(*closed.lock().unwrap(), vec![PROCESS, DUP_THREAD]);
     // Dropping without prepare_for_exit closes the remaining tracked handles.
@@ -1758,7 +2001,7 @@ fn a_load_event_names_its_image_and_a_break_filter_stops_at_it() {
             .collect();
         put(FOO_NAME + 8, &wide);
         let mut events = server.events.lock().unwrap();
-        events.truncate(1); // keep CreateProcess
+        events.truncate(2); // keep CreateProcess and the break-in
         for (base, image_name, image_name_wide) in [(BAR, BAR_NAME, 0), (FOO, FOO_NAME, 1)] {
             events.push(debug_event(
                 LOAD_DLL_DEBUG_EVENT,
