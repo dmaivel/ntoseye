@@ -10,52 +10,57 @@
 
 use std::fmt;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 #[cfg(windows)]
 use crate::backend::kd::PipeStream;
 use crate::base::error::{Error, Result};
 
-use super::wire::hash_password;
+use super::wire::{PASSWORD_LENGTH, encode_password};
 
 /// How long a connection attempt (and the initial handshake) may take before
 /// it fails.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A DbgRpc endpoint.
+/// How long a write may stall before the connection is given up.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A DbgRpc endpoint. The password is kept only in its wire encoding.
 #[derive(Clone, PartialEq, Eq)]
 pub enum DbgsrvEndpoint {
     /// `tcp:server=<host>,port=<port>[,password=<secret>]`.
     Tcp {
         server: String,
         port: u16,
-        password: Option<String>,
+        password: Option<[u8; PASSWORD_LENGTH]>,
     },
     /// `npipe:[server=<host>,]pipe=<name>[,password=<secret>]`.
     NamedPipe {
         server: String,
         pipe: String,
-        password: Option<String>,
+        password: Option<[u8; PASSWORD_LENGTH]>,
     },
 }
 
 impl DbgsrvEndpoint {
-    /// The connection password, when one was supplied.
-    pub fn password(&self) -> Option<&str> {
+    /// The connection password as the handshake sends it, when one was
+    /// supplied.
+    pub fn encoded_password(&self) -> Option<&[u8; PASSWORD_LENGTH]> {
         match self {
-            Self::Tcp { password, .. } | Self::NamedPipe { password, .. } => password.as_deref(),
+            Self::Tcp { password, .. } | Self::NamedPipe { password, .. } => password.as_ref(),
         }
     }
 
-    /// The full UNC path for a named-pipe endpoint (`\\<server>\pipe\<pipe>`,
-    /// or `pipe` verbatim when it already starts with `\`, matching
-    /// `DbgRpcNamedPipeTransport::ConnectServer`).
+    /// The full UNC path for a named-pipe endpoint: `pipe` verbatim when it
+    /// already names a path (starts with `\\`), otherwise
+    /// `\\<server>\pipe\<pipe>`. The same rule as the KD pipe transport, which
+    /// opens the result.
     pub fn pipe_path(&self) -> Option<String> {
         let Self::NamedPipe { server, pipe, .. } = self else {
             return None;
         };
-        if pipe.starts_with('\\') {
+        if pipe.starts_with(r"\\") {
             Some(pipe.clone())
         } else {
             Some(format!(r"\\{server}\pipe\{pipe}"))
@@ -77,19 +82,18 @@ impl DbgsrvEndpoint {
         match self {
             Self::Tcp { server, port, .. } => {
                 let address = format!("{server}:{port}");
-                let stream = TcpStream::connect(&address).map_err(|error| {
-                    Error::Dbgsrv(format!("cannot connect to {address}: {error}"))
-                })?;
+                let stream = connect_tcp(&address)?;
                 stream.set_nodelay(true).ok();
                 stream
                     .set_read_timeout(Some(CONNECT_TIMEOUT))
+                    .and_then(|()| stream.set_write_timeout(Some(WRITE_TIMEOUT)))
                     .map_err(|error| {
                         Error::Dbgsrv(format!("cannot configure {address}: {error}"))
                     })?;
                 Ok(Transport {
                     stream: Stream::Tcp(stream),
                     address,
-                    timeout: Some(CONNECT_TIMEOUT),
+                    timeout: CONNECT_TIMEOUT,
                 })
             }
             Self::NamedPipe { .. } => {
@@ -108,7 +112,7 @@ impl DbgsrvEndpoint {
                     Ok(Transport {
                         stream: Stream::Pipe(stream),
                         address: path,
-                        timeout: Some(CONNECT_TIMEOUT),
+                        timeout: CONNECT_TIMEOUT,
                     })
                 }
                 #[cfg(not(windows))]
@@ -121,6 +125,26 @@ impl DbgsrvEndpoint {
             }
         }
     }
+}
+
+/// Connect to the first address `address` resolves to that answers within
+/// [`CONNECT_TIMEOUT`].
+fn connect_tcp(address: &str) -> Result<TcpStream> {
+    let fail =
+        |error: std::io::Error| Error::Dbgsrv(format!("cannot connect to {address}: {error}"));
+    let mut last = None;
+    for resolved in address.to_socket_addrs().map_err(fail)? {
+        match TcpStream::connect_timeout(&resolved, CONNECT_TIMEOUT) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(fail(last.unwrap_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the name resolves to no address",
+        )
+    })))
 }
 
 impl fmt::Display for DbgsrvEndpoint {
@@ -209,7 +233,7 @@ pub fn parse_endpoint(value: &str) -> Result<DbgsrvEndpoint> {
     let mut server: Option<String> = None;
     let mut port: Option<u16> = None;
     let mut pipe: Option<String> = None;
-    let mut password: Option<String> = None;
+    let mut password = None;
 
     for parameter in parameters.split(',').filter(|part| !part.is_empty()) {
         let (name, val) = parameter.split_once('=').ok_or_else(|| {
@@ -225,9 +249,7 @@ pub fn parse_endpoint(value: &str) -> Result<DbgsrvEndpoint> {
             };
             server = Some(trimmed.to_string());
         } else if name.eq_ignore_ascii_case("password") {
-            // Validate length and non-emptiness up front before connecting.
-            let _ = hash_password(val)?;
-            password = Some(val.to_string());
+            password = Some(encode_password(val)?);
         } else if kind == EndpointKind::Tcp && name.eq_ignore_ascii_case("port") {
             port = Some(val.parse::<u16>().map_err(|_| {
                 Error::InvalidArgument(format!("dbgsrv endpoint port '{val}' is not a u16"))
@@ -295,23 +317,24 @@ enum Stream {
 pub struct Transport {
     stream: Stream,
     address: String,
-    timeout: Option<Duration>,
+    /// How long a read waits before the server counts as gone.
+    timeout: Duration,
 }
 
 impl Transport {
-    /// Set the read timeout; `None` waits forever.
-    ///
-    /// [`crate::backend::dbgsrv::service::ProcessServer::wait_for_event`] is
-    /// the one call that blocks on the server's timer, so it is the one that
-    /// needs a timeout longer than any wait it asks for.
-    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> Result<()> {
-        self.timeout = timeout;
+    /// Set how long a read may wait; a no-op when it is already that.
+    pub fn set_read_timeout(&mut self, timeout: Duration) -> Result<()> {
+        if self.timeout == timeout {
+            return Ok(());
+        }
         let result = match &self.stream {
-            Stream::Tcp(stream) => stream.set_read_timeout(timeout),
+            Stream::Tcp(stream) => stream.set_read_timeout(Some(timeout)),
             #[cfg(windows)]
-            Stream::Pipe(stream) => stream.set_read_timeout(timeout),
+            Stream::Pipe(stream) => stream.set_read_timeout(Some(timeout)),
         };
-        result.map_err(|error| Error::Dbgsrv(format!("cannot set timeout: {error}")))
+        result.map_err(|error| Error::Dbgsrv(format!("cannot set timeout: {error}")))?;
+        self.timeout = timeout;
+        Ok(())
     }
 
     pub fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
@@ -326,8 +349,7 @@ impl Transport {
             {
                 Error::Dbgsrv(format!(
                     "{} did not answer within {:?}",
-                    self.address,
-                    self.timeout.unwrap_or_default()
+                    self.address, self.timeout
                 ))
             } else {
                 Error::Dbgsrv(format!("read from {} failed: {error}", self.address))
@@ -364,7 +386,7 @@ mod tests {
             DbgsrvEndpoint::Tcp {
                 server: "debug-host".into(),
                 port: 5005,
-                password: Some("Secret12".into()),
+                password: Some(encode_password("Secret12").unwrap()),
             }
         );
         let tcp_pwd = parse_endpoint("tcp:server=127.0.0.1,port=5005,password=Secret12").unwrap();
@@ -392,7 +414,7 @@ mod tests {
             DbgsrvEndpoint::NamedPipe {
                 server: "WORKSTATION".into(),
                 pipe: "dbg1".into(),
-                password: Some("MyPass!".into()),
+                password: Some(encode_password("MyPass!").unwrap()),
             }
         );
         assert_eq!(
@@ -407,6 +429,12 @@ mod tests {
 
         let pipe_unc = parse_endpoint(r"npipe:pipe=\\.\pipe\custom").unwrap();
         assert_eq!(pipe_unc.pipe_path().as_deref(), Some(r"\\.\pipe\custom"));
+        // One backslash is part of the pipe's name, as the KD transport reads it.
+        let pipe_rooted = parse_endpoint(r"npipe:pipe=\custom").unwrap();
+        assert_eq!(
+            pipe_rooted.pipe_path().as_deref(),
+            Some(r"\\.\pipe\\custom")
+        );
     }
 
     #[test]

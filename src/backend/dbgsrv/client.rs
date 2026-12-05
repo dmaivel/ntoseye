@@ -14,6 +14,10 @@ use super::service::{
     RpcService, TargetInfo,
 };
 
+/// The most one `ReadVirtual` or `WriteVirtual` moves, far below the largest
+/// reply the service accepts, so a transfer of any size is a run of calls.
+const TRANSFER_CHUNK: usize = 64 * 1024;
+
 /// A DbgRpc process server connection.
 ///
 /// Every call goes through one lock: DbgRpc's stream has no framing of its
@@ -23,7 +27,6 @@ use super::service::{
 /// the same thread service a break-in request.
 pub struct DbgsrvClient {
     server: Mutex<Box<dyn ProcessServer>>,
-    endpoint: String,
     /// `DBGSVC_*` flags `Initialize` returned.
     flags: u32,
     info: TargetInfo,
@@ -66,7 +69,6 @@ impl DbgsrvClient {
         ));
         Ok(Self {
             server: Mutex::new(server),
-            endpoint: endpoint.to_string(),
             flags,
             info,
             arch,
@@ -74,12 +76,12 @@ impl DbgsrvClient {
     }
 
     /// Build a client over a pre-constructed server, for tests.
+    #[cfg(test)]
     pub fn with_server(mut server: Box<dyn ProcessServer>, info: TargetInfo) -> Result<Self> {
         let arch = arch_for(info.machine_type)?;
         let flags = server.initialize()?;
         Ok(Self {
             server: Mutex::new(server),
-            endpoint: "mock".to_string(),
             flags,
             info,
             arch,
@@ -91,25 +93,12 @@ impl DbgsrvClient {
         self.server.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn endpoint(&self) -> &str {
-        &self.endpoint
-    }
-
-    /// The `DBGSVC_*` flags `Initialize` reported.
-    pub fn flags(&self) -> u32 {
-        self.flags
-    }
-
     pub fn info(&self) -> &TargetInfo {
         &self.info
     }
 
     pub fn arch(&self) -> Arch {
         self.arch
-    }
-
-    pub fn processors(&self) -> u16 {
-        self.info.processors.min(u32::from(u16::MAX)) as u16
     }
 
     /// Whether the debugger patches code breakpoints into the process itself,
@@ -131,23 +120,28 @@ impl DbgsrvClient {
     }
 
     pub fn read_virtual(&self, process: u64, address: u64, buf: &mut [u8]) -> Result<()> {
-        if buf.is_empty() {
-            return Ok(());
-        }
-        let read = self.server().read_virtual(process, address, buf)?;
-        if read != buf.len() {
-            return Err(Error::PartialRead(read));
+        let mut server = self.server();
+        let mut done = 0;
+        for chunk in buf.chunks_mut(TRANSFER_CHUNK) {
+            let read = server.read_virtual(process, address.wrapping_add(done as u64), chunk)?;
+            if read != chunk.len() {
+                return Err(Error::PartialRead(done + read.min(chunk.len())));
+            }
+            done += read;
         }
         Ok(())
     }
 
     pub fn write_virtual(&self, process: u64, address: u64, buf: &[u8]) -> Result<()> {
-        if buf.is_empty() {
-            return Ok(());
-        }
-        let written = self.server().write_virtual(process, address, buf)?;
-        if written != buf.len() {
-            return Err(Error::PartialWrite(written));
+        let mut server = self.server();
+        let mut done = 0;
+        for chunk in buf.chunks(TRANSFER_CHUNK) {
+            let written =
+                server.write_virtual(process, address.wrapping_add(done as u64), chunk)?;
+            if written != chunk.len() {
+                return Err(Error::PartialWrite(done + written.min(chunk.len())));
+            }
+            done += written;
         }
         Ok(())
     }
@@ -338,9 +332,52 @@ fn arch_for(machine_type: u32) -> Result<Arch> {
 impl std::fmt::Debug for DbgsrvClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DbgsrvClient")
-            .field("endpoint", &self.endpoint)
             .field("arch", &self.arch)
             .field("flags", &self.flags)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    use crate::arch::Arch;
+
+    use super::super::tests::{FakeServer, endpoint, serve};
+    use super::super::wire::{Method, stub_index};
+    use super::*;
+
+    #[test]
+    fn a_transfer_larger_than_a_chunk_round_trips_in_pieces() {
+        const ADDRESS: u64 = 0x10_0000;
+        let size = 3 * TRANSFER_CHUNK + 123;
+        let server = Arc::new(FakeServer::new(Arch::Amd64));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let endpoint = endpoint(&listener);
+        let handle = serve(listener, Arc::clone(&server));
+        let client = DbgsrvClient::connect(&endpoint, &mut |_| {}).expect("a connection");
+
+        let written: Vec<u8> = (0..size).map(|index| (index % 251) as u8).collect();
+        client
+            .write_virtual(1, ADDRESS, &written)
+            .expect("a chunked write");
+        let mut read = vec![0u8; size];
+        client
+            .read_virtual(1, ADDRESS, &mut read)
+            .expect("a chunked read");
+        assert!(read == written, "the bytes read back differ");
+        drop(client);
+        handle.join().expect("the server thread");
+
+        let calls = server.calls.lock().unwrap();
+        for method in [Method::WriteVirtual, Method::ReadVirtual] {
+            let count = calls
+                .iter()
+                .filter(|(stub, _)| *stub == stub_index(method))
+                .count();
+            assert_eq!(count, size.div_ceil(TRANSFER_CHUNK), "{method:?}");
+        }
     }
 }

@@ -95,12 +95,6 @@ macro_rules! define_methods {
         }
 
         impl Method {
-            /// The wire stub index combining [`INTERFACE_INDEX`] and this
-            /// method's vtable slot.
-            pub const fn stub_index(self) -> u16 {
-                stub_index(self)
-            }
-
             /// The method's name, for diagnostics and errors.
             pub const fn name(self) -> &'static str {
                 match self {
@@ -166,8 +160,9 @@ pub const MAX_PASSWORD_UTF16_UNITS: usize = 12;
 /// Encode a DbgRpc connection password the way `dbgeng.dll` 10.0.26100's
 /// `Base64HashPassword(PCWSTR, PUCHAR)` does: standard RFC 4648 Base64 over the
 /// password's raw UTF-16LE bytes (without a trailing NUL), zero-padded to
-/// [`PASSWORD_LENGTH`] bytes.
-pub fn hash_password(password: &str) -> Result<[u8; PASSWORD_LENGTH]> {
+/// [`PASSWORD_LENGTH`] bytes. Despite dbgeng's name this is no hash: the
+/// buffer is as good as the cleartext to anyone who sees it.
+pub fn encode_password(password: &str) -> Result<[u8; PASSWORD_LENGTH]> {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
     if password.is_empty() {
@@ -258,7 +253,7 @@ wire_struct! {
 
 impl Handshake {
     /// The handshake a client sends for `object`: the full identity buffer,
-    /// an optional 32-byte hashed password, and the remote object unknown.
+    /// an optional 32-byte encoded password, and the remote object unknown.
     pub fn client(object: Guid, has_password: bool) -> Self {
         Self {
             signature: SIGNATURE,
