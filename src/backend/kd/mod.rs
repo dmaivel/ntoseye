@@ -19,8 +19,8 @@ use crate::base::error::{Error, Result};
 use crate::base::memory::TranslationCache;
 use crate::base::notice::Notice;
 use crate::base::ntstatus::{
-    STATUS_BREAKPOINT, STATUS_SINGLE_STEP, STATUS_UNSUCCESSFUL, STATUS_WX86_BREAKPOINT,
-    STATUS_WX86_SINGLE_STEP,
+    BREAKPOINT_HW_WATCH, STATUS_BREAKPOINT, STATUS_SINGLE_STEP, STATUS_UNSUCCESSFUL,
+    native_trap_code,
 };
 use crate::base::types::{Dtb, KernelLocation, VirtAddr};
 
@@ -173,31 +173,6 @@ const DBG_KD_EXCEPTION_STATE_CHANGE: u32 = 0x0000_3030;
 const DBG_KD_LOAD_SYMBOLS_STATE_CHANGE: u32 = 0x0000_3031;
 /// Command-string notification (e.g. `.echo` from the target); also transparent
 const DBG_KD_COMMAND_STRING_STATE_CHANGE: u32 = 0x0000_3032;
-
-/// The `ExceptionInformation[0]` of the `STATUS_BREAKPOINT` that Windows on
-/// ARM64 raises for a hardware watchpoint hit (`BREAKPOINT_HW_WATCH`, with
-/// the address accessed in `[1]`) and a hardware breakpoint hit
-/// (`BREAKPOINT_HW_BREAK`), as ksarm64.h defines them. Windows on x64
-/// raises `STATUS_SINGLE_STEP` for both.
-const BREAKPOINT_HW_WATCH: u64 = 6;
-const BREAKPOINT_HW_BREAK: u64 = 7;
-
-/// `code`, raised with `parameters`, as the trap it is to the debugger: a
-/// WOW64 thread's x86 single step and breakpoint are the native ones,
-/// whatever code Windows gave them, and a hardware breakpoint or watchpoint
-/// hit that Windows on ARM64 reports as a breakpoint of its own type is the
-/// debug trap x64 reports it as. Taken for a `brk`, the hit would be
-/// resumed as one that no breakpoint is at.
-fn native_trap_code(code: u32, parameters: &[u64]) -> u32 {
-    match (code, parameters.first()) {
-        (STATUS_WX86_SINGLE_STEP, _) => STATUS_SINGLE_STEP,
-        (STATUS_WX86_BREAKPOINT, _) => STATUS_BREAKPOINT,
-        (STATUS_BREAKPOINT, Some(&(BREAKPOINT_HW_WATCH | BREAKPOINT_HW_BREAK))) => {
-            STATUS_SINGLE_STEP
-        }
-        (code, _) => code,
-    }
-}
 
 /// The address a hardware watchpoint hit accessed, when `record` reports
 /// one as Windows on ARM64 does (see [`BREAKPOINT_HW_WATCH`]).
