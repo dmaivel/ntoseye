@@ -1073,6 +1073,12 @@ impl DebugBackend for DbgsrvBackend {
         false
     }
 
+    fn pc_past_breakpoint(&self, _arch: Arch) -> bool {
+        // Windows' user-mode exception dispatch steps past an ARM64 `brk`
+        // too, as `int3` does by itself.
+        true
+    }
+
     fn continue_execution(&mut self) -> Result<()> {
         self.resume_with(DBG_CONTINUE)
     }

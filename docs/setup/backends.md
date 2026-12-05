@@ -47,6 +47,10 @@ kernel `lm`) are refused because they need a kernel target. When the target
 process exits, the REPL reports `process exited (0x...)`, DAP emits `exited`
 and `terminated` events, and `ntoseye gdbserver` replies with `W<code>`.
 
+On an ARM64 process, Windows reports a data watchpoint without the address that
+was accessed, so a hit is attributed only while one data watchpoint is set;
+with several set, the hit stops as a breakpoint exception at the instruction.
+
 Quitting detaches from the process and leaves it running, including one that
 `--create` started. This differs from `cdb`, whose `q` ends the process (its
 `qd` detaches). An attach stops where `cdb` does, at the break-in thread's

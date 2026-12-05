@@ -831,6 +831,14 @@ pub trait DebugBackend {
         false
     }
 
+    /// Whether a thread stopped by a breakpoint instruction reports its
+    /// program counter past that instruction. x86's `int3` always leaves it
+    /// one byte past; on ARM64 the kernel debugger reports the `brk` itself,
+    /// while Windows' user-mode exception dispatch steps past it.
+    fn pc_past_breakpoint(&self, arch: Arch) -> bool {
+        arch.family() == Family::X86
+    }
+
     /// Sites the target dropped from its own breakpoint table when it
     /// reported the last stop. Windows deletes every `KdpBreakpointTable`
     /// entry inside the instruction stream it reports (up to 16 bytes from
