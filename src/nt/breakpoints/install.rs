@@ -313,11 +313,15 @@ impl BreakpointManager {
 
     pub(super) fn validate_scope_capability(
         client: &dyn DebugBackend,
-        arch: Arch,
+        debugger: &Target,
         address: Option<VirtAddr>,
         scope: &BreakpointScope,
     ) -> Result<()> {
-        let user_space = address.is_some_and(|address| !arch.paging().is_kernel_address(address));
+        let arch = debugger.arch();
+        // A user-mode target has no kernel to break in: a deferred site, whose
+        // address is not known yet, is in user space as much as a resolved one.
+        let user_space = debugger.is_user_target()
+            || address.is_some_and(|address| !arch.paging().is_kernel_address(address));
         // A user-space site needs the user-mode capability whatever the scope:
         // a GDB stub writes and restores it through whichever vCPU it has
         // selected, so a lift through one that does not map the page (in the
