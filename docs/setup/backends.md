@@ -37,8 +37,12 @@ To start the process under the debugger instead of attaching, replace
 machine), each with an optional `password=<secret>` (up to 12 UTF-16
 characters, matching `dbgeng.dll`). The password is sent Base64-encoded, which
 is cleartext, not encryption: anyone who can see the connection can read it.
-x86/WOW64 processes and `ssl`, `spipe`, `1394`, and `com` transports are
-refused with an explicit error.
+A 32-bit (WOW64) process is supported on x64 Windows: `lm` lists its 32-bit
+modules too, and `bp`, `t`, `p`, `k` and the disassembly work in its x86 code.
+Hardware breakpoints (`ba`) are refused in such a process, since debug
+registers set through an x86 thread's context never fire. WOW64 processes on
+ARM64 Windows, a 32-bit (x86) process server, and the `ssl`, `spipe`, `1394`,
+and `com` transports are refused with an explicit error.
 
 Once attached, the session is the user-mode one a minidump session has — `lm`,
 `~`, `r`, `bp`, `g`, `k`, `!peb`, `!teb`, `!dlls`, `!address` — with live

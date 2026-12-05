@@ -133,6 +133,9 @@ define_methods! {
     SetContext = 37 => "SetContext",
     GetProcessDataOffset = 38 => "GetProcessDataOffset",
     GetThreadDataOffset = 39 => "GetThreadDataOffset",
+    /// `GetProcessWowDataOffset`: a WOW64 process's 32-bit PEB, 0 for a
+    /// native one.
+    GetProcessWowDataOffset = 40 => "GetProcessWowDataOffset",
     RequestBreakIn = 47 => "RequestBreakIn",
     WaitForEvent = 48 => "WaitForEvent",
     ContinueEvent = 49 => "ContinueEvent",

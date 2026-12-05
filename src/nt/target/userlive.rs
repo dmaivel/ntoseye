@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use pelite::image::IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR;
 
+use crate::arch::Arch;
 use crate::backend::phys::PhysMem;
 use crate::backend::userlive::{
     LiveImage, LiveProcessState, LiveUserThread, MemoryBasicInformation,
@@ -21,7 +22,8 @@ use crate::base::memory::{DTB_IDENTITY, MemoryOps};
 use crate::base::notice::Notice;
 use crate::base::types::VirtAddr;
 use crate::nt::guest::{
-    Guest, ModuleInfo, PEB64_LDR_OFFSET, UNKNOWN_MODULE_NAME, walk_loader_list64,
+    Guest, ModuleInfo, PEB64_LDR_OFFSET, UNKNOWN_MODULE_NAME, merge_wow64_modules,
+    walk_loader_list32, walk_loader_list64,
 };
 use crate::nt::pe::read_pe_header_page;
 use crate::nt::symbols::SymbolStore;
@@ -30,6 +32,8 @@ use crate::nt::userdump::MemoryRegion;
 
 /// `PEB.ImageBaseAddress` in a 64-bit `_PEB` (stable across Windows builds).
 const PEB64_IMAGE_BASE_OFFSET: u64 = 0x10;
+/// `PEB32.Ldr` in a WOW64 process's 32-bit `_PEB32`.
+const PEB32_LDR_OFFSET: u64 = 0x0c;
 
 /// The WOW64 layer every WOW64 process's native loader list holds.
 const WOW64_LAYER: &str = "wow64.dll";
@@ -40,11 +44,12 @@ fn holds_wow64_layer(modules: &[ModuleInfo]) -> bool {
         .any(|module| module.name.eq_ignore_ascii_case(WOW64_LAYER))
 }
 
-/// The refusal of a 32-bit process running under WOW64: its registers, PEB,
-/// and modules are not the 64-bit ones a live target reads.
+/// The refusal of a 32-bit process running under WOW64 on ARM64, where the
+/// x86 code is emulated: its registers are the emulator's, kept apart from
+/// the thread's context. (On AMD64 an x86 thread's context is its own.)
 fn wow64_unsupported() -> Error {
     Error::UnsupportedArchitecture(
-        "the process is 32-bit (WOW64); x86/WOW64 targets are not supported by ntoseye's current register model"
+        "the process is 32-bit (WOW64) on ARM64, where its x86 code is emulated; ntoseye debugs WOW64 processes on x64 Windows only"
             .to_string(),
     )
 }
@@ -81,6 +86,12 @@ impl LiveUserProcess {
 
     pub fn peb(&self) -> Option<u64> {
         self.state.with(|info| info.peb.filter(|peb| *peb != 0))
+    }
+
+    /// A WOW64 process's 32-bit PEB.
+    pub fn peb32(&self) -> Option<u64> {
+        self.state
+            .with(|info| info.peb32.filter(|peb32| *peb32 != 0))
     }
 
     pub fn image_base(&self) -> Option<u64> {
@@ -160,7 +171,7 @@ impl Target {
         let mut target =
             Self::from_parts(phys, Arc::new(SymbolStore::new()), None, None, Vec::new());
         target.user_live = Some(process);
-        if target.live_process_is_wow64() {
+        if target.arch() == Arch::Arm64 && target.live_process_is_wow64() {
             return Err(wow64_unsupported());
         }
         Ok(target)
@@ -253,8 +264,23 @@ impl Target {
             }
             None => (Vec::new(), None),
         };
+        let mut walk32_notice = None;
         if holds_wow64_layer(&modules) {
-            return Err(wow64_unsupported());
+            if arch == Arch::Arm64 {
+                return Err(wow64_unsupported());
+            }
+            // The 32-bit images are on the WOW64 PEB's own loader list.
+            if let Some(peb32) = process.peb32() {
+                let memory = self.context_memory();
+                let ldr32 = memory.read::<u32>(VirtAddr(peb32 + PEB32_LDR_OFFSET))?;
+                let (modules32, termination) = walk_loader_list32(&memory, ldr32);
+                walk32_notice = termination.diagnostic().filter(|_| ldr32 != 0).map(|why| {
+                    Notice::warning(format!(
+                        "the process's 32-bit loader list walk ended early ({why}); lm may miss modules"
+                    ))
+                });
+                merge_wow64_modules(&mut modules, modules32);
+            }
         }
         // A process stopped at its creation has no loader list yet: its
         // image is a module all the same.
@@ -273,6 +299,7 @@ impl Target {
             }
         }
         self.notices.extend(walk_notice);
+        self.notices.extend(walk32_notice);
         if modules.is_empty() {
             return Err(Error::MissingPEB);
         }
@@ -529,6 +556,7 @@ mod tests {
         let state = LiveProcessState::new(LiveProcessInfo {
             pid: 0x1234,
             peb: Some(PEB),
+            peb32: None,
             image_base: None,
             image_hint: None,
             threads: vec![LiveUserThread {

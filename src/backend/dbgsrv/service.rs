@@ -159,6 +159,8 @@ pub trait ProcessServer: Send {
     ) -> Result<(Vec<u8>, u32)>;
     fn set_context(&mut self, thread: u64, context: &[u8]) -> Result<u32>;
     fn process_data_offset(&mut self, process: u64) -> Result<u64>;
+    /// A WOW64 process's 32-bit PEB; 0 for a native process.
+    fn process_wow_data_offset(&mut self, process: u64) -> Result<u64>;
     fn thread_data_offset(&mut self, thread: u64) -> Result<u64>;
     /// Ask the server to break the process in; it answers nothing.
     fn request_break_in(&mut self, process: u64) -> Result<()>;
@@ -728,6 +730,10 @@ impl ProcessServer for RpcService {
 
     fn process_data_offset(&mut self, process: u64) -> Result<u64> {
         self.call_handle_u64(Method::GetProcessDataOffset, process)
+    }
+
+    fn process_wow_data_offset(&mut self, process: u64) -> Result<u64> {
+        self.call_handle_u64(Method::GetProcessWowDataOffset, process)
     }
 
     fn thread_data_offset(&mut self, thread: u64) -> Result<u64> {

@@ -329,8 +329,8 @@ impl UserLiveMemory for DbgsrvUserMemory {
     }
 }
 
-/// Map a Windows `IMAGE_FILE_MACHINE_*` value to an [`Arch`], naming x86/WOW64
-/// explicitly as unsupported.
+/// Map a Windows `IMAGE_FILE_MACHINE_*` value to an [`Arch`], naming an x86
+/// server (32-bit Windows) explicitly as unsupported.
 fn arch_for(machine_type: u32) -> Result<Arch> {
     if let Ok(machine) = u16::try_from(machine_type) {
         if let Some(arch) = Arch::from_machine_type(machine) {
@@ -338,7 +338,9 @@ fn arch_for(machine_type: u32) -> Result<Arch> {
         }
         if machine == IMAGE_FILE_MACHINE_I386 {
             return Err(Error::Dbgsrv(
-                "x86/WOW64 targets are not supported by ntoseye's current register model"
+                "the process server runs on 32-bit (x86) Windows, which ntoseye does not \
+                 support; a WOW64 process is debugged through the 64-bit dbgsrv.exe on x64 \
+                 Windows"
                     .to_string(),
             ));
         }

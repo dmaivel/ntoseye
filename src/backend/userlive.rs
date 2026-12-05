@@ -94,6 +94,8 @@ pub struct LiveProcessInfo {
     pub pid: u32,
     /// The process's `_PEB`, when the backend names it.
     pub peb: Option<u64>,
+    /// A WOW64 process's 32-bit `_PEB32`, when the backend names it.
+    pub peb32: Option<u64>,
     /// The image the process was created from, which is its only module until
     /// its loader fills the lists.
     pub image_base: Option<u64>,

@@ -25,7 +25,7 @@ use crate::backend::userlive::{
 use crate::base::bytes::{before_nul, c_string_lossy, utf16le_nul_terminated};
 use crate::base::error::{Error, Result};
 use crate::base::memory::PAGE_SIZE;
-use crate::base::ntstatus::{DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED};
+use crate::base::ntstatus::{DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, native_trap_code};
 use crate::base::types::VirtAddr;
 
 use super::client::{DbgsrvClient, DbgsrvUserMemory, OwnedHandle, ProcessHandle};
@@ -220,9 +220,16 @@ impl DbgsrvBackend {
             "dbgsrv: process {pid} attached (handle {process_handle:#x}, PEB {:#x})",
             peb.unwrap_or(0)
         ));
+        // Nonzero for a WOW64 process only.
+        let peb32 = client
+            .server()
+            .process_wow_data_offset(process_handle)
+            .ok()
+            .filter(|peb32| *peb32 != 0);
         let live_state = LiveProcessState::new(LiveProcessInfo {
             pid,
             peb,
+            peb32,
             image_base: None,
             image_hint,
             threads: Vec::new(),
@@ -695,7 +702,10 @@ impl DbgsrvBackend {
             } => {
                 let stop = StopEvent {
                     thread_id: Some(backend_thread_id(thread_id)),
-                    exception_code: Some(record.code),
+                    // A WOW64 thread's x86 breakpoint and single step are
+                    // the native ones to the session, as under KD; the
+                    // record keeps the code Windows raised.
+                    exception_code: Some(native_trap_code(record.code, &record.parameters)),
                     first_chance: Some(first_chance),
                     exception_address: Some(record.address),
                     program_counter: Some(record.address),
@@ -1006,6 +1016,16 @@ impl DebugBackend for DbgsrvBackend {
         let slots = self.hardware_breakpoint_slots();
         if slot >= slots {
             return Err(invalid_slot(slot, slots));
+        }
+        // Debug registers set through an x86 thread's context never fire
+        // (checked on Windows 11); the WOW64 layer keeps that thread's
+        // debug registers in its own saved x86 context.
+        if self.live_state.with(|info| info.peb32.is_some()) {
+            return Err(Error::Breakpoint(
+                "hardware breakpoints are not supported in a 32-bit (WOW64) process; use a \
+                 software breakpoint (bp)"
+                    .to_string(),
+            ));
         }
         let watch = HardwareWatch {
             address: addr,

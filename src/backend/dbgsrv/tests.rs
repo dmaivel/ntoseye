@@ -394,6 +394,8 @@ impl FakeServer {
                 write_u64(&mut out, at, RIP);
             }
             s if s == stub_index(Method::GetProcessDataOffset) => write_u64(&mut out, 0, PEB),
+            // A native process: no WOW64 PEB.
+            s if s == stub_index(Method::GetProcessWowDataOffset) => write_u64(&mut out, 0, 0),
             s if s == stub_index(Method::GetThreadDataOffset) => write_u64(&mut out, 0, TEB),
             s if s == stub_index(Method::GetContext) => {
                 let size = read_u32(body, 16) as usize;
@@ -1333,6 +1335,9 @@ impl ProcessServer for MockServer {
     fn process_data_offset(&mut self, _process: u64) -> Result<u64> {
         Ok(PEB)
     }
+    fn process_wow_data_offset(&mut self, _process: u64) -> Result<u64> {
+        Ok(0)
+    }
     fn thread_data_offset(&mut self, _thread: u64) -> Result<u64> {
         Ok(TEB)
     }
@@ -1729,7 +1734,7 @@ fn machine_types_map_to_architectures_and_i386_is_refused() {
     let error = DbgsrvClient::with_server(Box::new(MockServer::new(info, Vec::new())), info)
         .expect_err("i386 is refused");
     assert!(
-        matches!(error, Error::Dbgsrv(ref message) if message.contains("x86/WOW64")),
+        matches!(&error, Error::Dbgsrv(message) if message.contains("32-bit (x86) Windows")),
         "{error}"
     );
 }

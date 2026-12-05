@@ -765,13 +765,13 @@ impl Target {
         match self.kind() {
             TargetKind::UserDump | TargetKind::UserLive => {
                 let dtb = self.current_dtb();
-                let known_peb = address.or_else(|| {
-                    self.live_user_process()
-                        .and_then(|process| process.peb())
-                        .map(VirtAddr)
-                });
+                let live = self.live_user_process();
+                let known_peb =
+                    address.or_else(|| live.and_then(|process| process.peb()).map(VirtAddr));
+                // A live WOW64 process's server names its 32-bit PEB.
+                let live_peb32 = live.and_then(|process| process.peb32()).map(VirtAddr);
                 match known_peb {
-                    Some(peb) => Ok((dtb, peb, None)),
+                    Some(peb) => Ok((dtb, peb, live_peb32.filter(|_| address.is_none()))),
                     None => {
                         let view = self.user_mode_types(dtb)?;
                         let teb = self.user_teb()?;
