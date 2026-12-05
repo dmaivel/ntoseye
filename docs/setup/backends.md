@@ -51,6 +51,15 @@ On an ARM64 process, Windows reports a data watchpoint without the address that
 was accessed, so a hit is attributed only while one data watchpoint is set;
 with several set, the hit stops as a breakpoint exception at the instruction.
 
+An x64 program on ARM64 Windows runs under emulation and is debugged as an
+ARM64 process: breakpoints and steps in its x64 code work, and its x64 code
+disassembles as x64, but registers keep their ARM64 names under the ARM64EC
+mapping (`x0` holds `rcx`, `x1` holds `rdx`). Windows' own DLLs in such a
+process are hybrids whose x64 callers enter the EC code, so break on the
+`#`-prefixed function (`bp iphlpapi!#IcmpSendEcho2Ex`); the plain name is the
+native ARM64 entry, which the program never runs. A hardware breakpoint needs
+a 4-byte-aligned address, which x64 instructions often are not.
+
 Quitting detaches from the process and leaves it running, including one that
 `--create` started. This differs from `cdb`, whose `q` ends the process (its
 `qd` detaches). An attach stops where `cdb` does, at the break-in thread's
