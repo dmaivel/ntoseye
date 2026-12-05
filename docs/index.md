@@ -1,6 +1,6 @@
 # ntoseye
 
-`ntoseye` is a Windows debugger for Linux and macOS. It debugs the Windows kernel and user-mode processes on virtual and physical machines, and analyzes crash dumps offline, using WinDbg's command language.
+`ntoseye` is a Windows debugger for Linux, macOS, and Windows. It debugs the Windows kernel and user-mode processes on virtual and physical machines, and analyzes crash dumps offline, using WinDbg's command language.
 
 | Debugging via REPL | Debugging via VS Code + DAP |
 | - | - |
@@ -16,7 +16,7 @@ The [command reference](reference/commands/index.md) documents every REPL comman
 
 ## Debugging from the host
 
-`ntoseye` runs outside the machine it debugs and connects to it through one of four backends:
+`ntoseye` runs outside the machine it debugs and connects to it through one of five backends:
 
 | Backend | Connects over | Needs in Windows | Stops and steps |
 | --- | --- | --- | --- |
@@ -24,8 +24,9 @@ The [command reference](reference/commands/index.md) documents every REPL comman
 | `kdnet` | KDNET, on the network | Kernel network debugging | Yes |
 | `gdb` | The hypervisor's GDB stub | Nothing | Yes |
 | `memory` | The VM's memory | Nothing | No |
+| `dbgsrv` | A `dbgsrv.exe` process server, over TCP or a named pipe | `dbgsrv.exe` running | Yes, one process |
 
-KDNET can connect to any physical or virtual machine that Windows can debug. With `gdb` and `memory`, Windows runs with its debugger disabled and does not know that it is being debugged. When the VM runs on the same host, `ntoseye` reads guest memory directly from the VM process where it can, instead of through the debugger transport. [Choosing a backend](setup/backends.md) compares the backends in full.
+KDNET can connect to any physical or virtual machine that Windows can debug. With `gdb` and `memory`, Windows runs with its debugger disabled and does not know that it is being debugged. With `dbgsrv`, `ntoseye` debugs one user-mode process instead of the whole machine, the way `cdb -premote` does. When the VM runs on the same host, `ntoseye` reads guest memory directly from the VM process where it can, instead of through the debugger transport. [Choosing a backend](setup/backends.md) compares the backends in full.
 
 Because `ntoseye` reads memory itself, it can show things that the Windows debugger cannot:
 

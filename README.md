@@ -7,7 +7,7 @@
 [![crates.io](https://img.shields.io/crates/v/ntoseye?style=flat-square&labelColor=1c1c1c&logo=rust&logoColor=white)](https://crates.io/crates/ntoseye)
 [![docs.rs](https://img.shields.io/docsrs/ntoseye?style=flat-square&labelColor=1c1c1c&logo=docsdotrs&logoColor=white)](https://docs.rs/ntoseye)
 
-A WinDbg-like Windows debugger for Linux, macOS, and Windows, with support for kernel-mode and user-mode debugging of virtual and physical machines, and offline crash-dump analysis.
+A WinDbg-like Windows kernel debugger for Linux, macOS, and Windows. It debugs virtual and physical machines from the hypervisor and the VBS secure kernel down to user mode, attaches to a single process through `dbgsrv.exe`, and analyzes kernel crash dumps and user-mode minidumps offline.
 
 ## Showcase
 
@@ -21,6 +21,8 @@ A WinDbg-like Windows debugger for Linux, macOS, and Windows, with support for k
 - Public and private PDB symbols, source lines, and local variables
 - Conditional and deferred breakpoints, hardware watchpoints, and breakpoint commands
 - [KD/KDNET, QEMU GDB, and passive memory backends](https://ntoseye.com/setup/backends/)
+- [Live user-mode process debugging through `dbgsrv.exe`, as with `cdb -premote`](https://ntoseye.com/setup/backends/#debugging-a-user-mode-process-over-a-process-server)
+- [Kernel crash dump and user-mode minidump analysis](https://ntoseye.com/using/dumps/)
 - [VBS secure kernel (VTL1) and trustlet inspection](https://ntoseye.com/vbs/secure-kernel/)
 - [Windows hypervisor (Hyper-V) debugging](https://ntoseye.com/vbs/)
 - [Host-served driver images for driver development](https://ntoseye.com/using/kdfiles/)
@@ -47,6 +49,8 @@ A WinDbg-like Windows debugger for Linux, macOS, and Windows, with support for k
 | XP SP1 |  | No |  |
 | XP RTM | Untested | No |  |
 | 2000 |  | No |  |
+
+The columns are the kernel's architecture. On x64 Windows, 32-bit (WOW64) processes can be debugged through `dbgsrv.exe`.
 
 ### Supported hypervisors
 
