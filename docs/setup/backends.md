@@ -49,9 +49,13 @@ and `terminated` events, and `ntoseye gdbserver` replies with `W<code>`.
 
 Quitting detaches from the process and leaves it running, including one that
 `--create` started. This differs from `cdb`, whose `q` ends the process (its
-`qd` detaches). Several ntoseye sessions can debug different processes behind
-one server; a second ntoseye on the same machine that attaches to a process
-one already debugs fails at once.
+`qd` detaches). An attach stops where `cdb` does, at the break-in thread's
+breakpoint; `--create` stops at the process's creation, before the loader
+maps its DLLs, so `bu` on a DLL that is not loaded yet fires once it is. If
+the connection drops (or ntoseye is killed), the server detaches a process
+ntoseye attached to, but ends one `--create` started. Several ntoseye sessions
+can debug different processes behind one server; a second ntoseye on the same
+machine that attaches to a process one already debugs fails at once.
 
 The server checks which revision of its `IUserDebugServices` interface a client
 speaks (`QueryInterface` with a code the interface generator derives) and
