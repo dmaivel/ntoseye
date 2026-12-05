@@ -9,7 +9,7 @@ use single_instance::SingleInstance;
 
 use crate::arch::Arch;
 use crate::backend::dbg_backend::{BugcheckInfo, DebugBackend, DebugCapability};
-use crate::backend::dbgsrv::{DbgsrvBackend, DbgsrvClient, DbgsrvTarget};
+use crate::backend::dbgsrv::{DbgsrvBackend, DbgsrvClient, DbgsrvTarget, parse_endpoint};
 use crate::backend::gdb::GdbClient;
 use crate::backend::kd::{KdBackend, KdMemorySource};
 use crate::backend::memory_backend::MemoryBackend;
@@ -26,7 +26,7 @@ use crate::nt::dmp::{DmpBackend, DmpInfo};
 use crate::nt::expr::NumberRadix;
 use crate::nt::symbols::ntoseye_home;
 use crate::nt::target::hang::bugcheck_processor_from_freeze_states;
-use crate::nt::target::{Target, TargetKind};
+use crate::nt::target::{LiveUserProcess, Target, TargetKind};
 use crate::nt::userdump::{self, UserDump, UserDumpBackend};
 use crate::session::exception_policy::ExceptionPolicyTable;
 use crate::session::{ContinueOutcome, Session, StopResolution};
@@ -100,8 +100,8 @@ impl Session {
     ///
     /// kd/kdnet/gdb take a per-target instance lock before building the
     /// backend, so a second attach against the same resource fails fast rather
-    /// than racing on the handshake; dumps and passive memory are read-only
-    /// and coexist with anything.
+    /// than racing on the handshake, as does a dbgsrv attach, per process;
+    /// dumps and passive memory are read-only and coexist with anything.
     pub fn open(spec: &TargetSpec) -> Result<Self> {
         Self::open_with_progress(spec, &mut |_| {})
     }
@@ -170,9 +170,8 @@ impl Session {
                             halts,
                         )?),
                         Backend::Memory => Box::new(MemoryBackend::new()),
-                        Backend::Kd | Backend::KdNet | Backend::DbgSrv => {
-                            unreachable!("matched above")
-                        }
+                        Backend::Kd | Backend::KdNet => unreachable!("matched above"),
+                        Backend::DbgSrv => unreachable!("rejected by validate"),
                     })
                 })
             }
@@ -213,15 +212,24 @@ impl Session {
         target: &DbgsrvTarget,
         progress: &mut dyn FnMut(&str),
     ) -> Result<Self> {
-        // A process server is one connection: take the instance lock before
-        // touching the server so a second attach fails fast without disturbing
-        // the first.
-        let guard = Some(acquire_instance_guard(connect)?);
+        // Take the instance lock before touching the server so a second
+        // attach to the same process fails fast without disturbing the first.
+        // A server debugs many processes, so the lock names the process too;
+        // a created process is new and nothing else can hold it.
+        let guard = match target {
+            DbgsrvTarget::Attach { pid } => {
+                let endpoint = parse_endpoint(connect)?;
+                let label = endpoint.target_label();
+                let server =
+                    normalize_host_port(&label).unwrap_or_else(|| label.to_ascii_lowercase());
+                Some(lock_instance(format!("process {pid} on {server}"))?)
+            }
+            DbgsrvTarget::Create { .. } => None,
+        };
         let client = Arc::new(DbgsrvClient::connect(connect, progress)?);
         let backend = DbgsrvBackend::connect(Arc::clone(&client), target, progress)?;
         let phys = Arc::new(PhysMem::user_live(backend.user_memory(), backend.arch()));
-        let process =
-            crate::nt::target::LiveUserProcess::new(backend.live_state(), backend.selected_tid());
+        let process = LiveUserProcess::new(backend.live_state(), backend.selected_tid());
         let mut debugger = Target::with_live_user_process(phys, process)?;
         // Ctrl+C raises the target's flag; the backend's stop wait polls it,
         // so one thread services a break-in.
@@ -648,9 +656,15 @@ pub(super) struct InstanceGuard(#[allow(dead_code)] SingleInstance);
 /// a backend so a second instance fails fast rather than racing on the transport
 /// handshake.
 fn acquire_instance_guard(target: &str) -> Result<InstanceGuard> {
-    let instance = instance_lock(&instance_key(target))?;
+    lock_instance(canonicalize_target(target))
+}
+
+/// [`acquire_instance_guard`] for an already canonical target name, which is
+/// also what [`Error::AlreadyRunning`] reports.
+fn lock_instance(canonical: String) -> Result<InstanceGuard> {
+    let instance = instance_lock(&hashed_key(&canonical))?;
     if !instance.is_single() {
-        return Err(Error::AlreadyRunning(canonicalize_target(target)));
+        return Err(Error::AlreadyRunning(canonical));
     }
     Ok(InstanceGuard(instance))
 }
@@ -669,10 +683,11 @@ fn instance_lock(key: &str) -> Result<SingleInstance> {
 /// The name a target is known by across sessions: its instance lock, and
 /// the file its breakpoint-site journal lives in.
 fn instance_key(target: &str) -> String {
-    format!(
-        "ntoseye-{:016x}",
-        fnv1a_64(canonicalize_target(target).as_bytes())
-    )
+    hashed_key(&canonicalize_target(target))
+}
+
+fn hashed_key(canonical: &str) -> String {
+    format!("ntoseye-{:016x}", fnv1a_64(canonical.as_bytes()))
 }
 
 /// Normalize a target identifier for lock-key stability: equivalent targets

@@ -160,9 +160,7 @@ fn print_stop(session: &mut Session, caches: &ReplCaches, stop: &Stop) {
             let cause = stop_exception_cause(Some(exception.code), stop.rip);
             print_break_context_at(session, None, cause);
         }
-        StopKind::ProcessExited { exit_code } => {
-            outln!("process exited ({exit_code:#x})");
-        }
+        StopKind::ProcessExited { .. } => unreachable!("an exit returned above"),
         StopKind::Interrupt | StopKind::Step | StopKind::Entry => print_break_context(session),
     }
 }

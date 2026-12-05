@@ -9,6 +9,7 @@ pub use backend::dbgsrv::DbgsrvTarget;
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 compile_error!("This application only runs on Linux, macOS, and Windows hosts.");
 
+use crate::backend::dbgsrv::parse_endpoint;
 use crate::backend::kd::{self, KdMemorySource};
 use crate::base::error::{Error, Result};
 
@@ -126,7 +127,7 @@ impl TargetSpec {
                 }
                 // The endpoint shape is checked before connecting, so a typo
                 // fails here rather than after the server is touched.
-                crate::backend::dbgsrv::parse_endpoint(connect)?;
+                parse_endpoint(connect)?;
                 match target {
                     DbgsrvTarget::Attach { pid } if *pid == 0 => {
                         return Err(invalid("dbgsrv --process needs a nonzero process id"));
@@ -140,6 +141,12 @@ impl TargetSpec {
             return Ok(());
         };
         match backend {
+            // A process server debugs a process, which only `Dbgsrv` names.
+            Backend::DbgSrv => {
+                return Err(invalid(
+                    "dbgsrv backend needs a process to attach to or a command line to create",
+                ));
+            }
             Backend::KdNet if kdnet_key.is_none() => {
                 return Err(invalid("kdnet backend requires a key"));
             }

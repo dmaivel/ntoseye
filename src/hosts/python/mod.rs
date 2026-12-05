@@ -21,7 +21,7 @@ use crate::base::error::Error;
 use crate::hosts::cli;
 use crate::hosts::repl::open_session;
 use crate::nt::target::meta::{ErrorCode, decode_error_code};
-use crate::{Backend, TargetSpec};
+use crate::{Backend, DbgsrvTarget, TargetSpec};
 
 pub mod args;
 pub mod breakpoints;
@@ -199,10 +199,11 @@ pub fn plain_dict<'py, T: ToValue>(py: Python<'py>, value: &T) -> PyResult<Plain
 ///
 /// `backend` is one of `"kd"` (default), `"kdnet"`, `"gdb"`, `"dbgsrv"`,
 /// `"memory"`, or `"dmp"`. `connect` is the backend target: a socket path or
-/// address for kd/kdnet/gdb, a `tcp:server=<host>,port=<port>` process-server
-/// endpoint for dbgsrv, or the dump file path for dmp: a kernel crash dump, or
-/// a Windows user-mode minidump, whose process and threads
-/// `Debugger.user_dump` holds. Without `connect`, the function uses the
+/// address for kd/kdnet/gdb, a process-server endpoint for dbgsrv
+/// (`tcp:server=<host>,port=<port>` or `npipe:[server=<host>,]pipe=<name>`,
+/// with an optional `,password=<secret>`), or the dump file path for dmp: a
+/// kernel crash dump, or a Windows user-mode minidump, whose process and
+/// threads `Debugger.user_dump` holds. Without `connect`, the function uses the
 /// default of the backend, but dmp has no default and needs a path, and so
 /// does dbgsrv. kdnet needs `key`.
 /// `memory_source` is `auto`, `host`, or `kd` for KD/KDNET.
@@ -213,10 +214,11 @@ pub fn plain_dict<'py, T: ToValue>(py: Python<'py>, value: &T) -> PyResult<Plain
 /// attach to, or the command line to start under the debugger, exactly one of
 /// them, and neither for any other backend.
 ///
-/// For kd/kdnet/gdb/dbgsrv, the function takes an instance lock for the target
-/// before it makes the backend, so a second live attach to the same target
-/// fails immediately without interfering with the handshake that the first
-/// session owns. The memory and dmp backends are passive.
+/// For kd/kdnet/gdb, the function takes an instance lock for the target before
+/// it makes the backend, so a second live attach to the same target fails
+/// immediately without interfering with the handshake that the first session
+/// owns. A dbgsrv `process` attach takes one for that process on that server.
+/// The memory and dmp backends are passive.
 #[pyfunction]
 #[pyo3(signature = (
     backend=AttachBackend(Some(Backend::Kd)),
@@ -254,11 +256,12 @@ fn attach(
             let connect = connect.ok_or_else(|| {
                 PyValueError::new_err(
                     "the dbgsrv backend needs its process server's endpoint: \
-                     connect=\"tcp:server=<host>,port=<port>\"",
+                     connect=\"tcp:server=<host>,port=<port>\" or \
+                     connect=\"npipe:[server=<host>,]pipe=<name>\"",
                 )
             })?;
-            let target = crate::DbgsrvTarget::from_options(process, create.map(str::to_string))
-                .map_err(|error| PyValueError::new_err(error.to_string()))?;
+            let target =
+                DbgsrvTarget::from_options(process, create.map(str::to_string)).map_err(err)?;
             TargetSpec::Dbgsrv {
                 connect: connect.to_string(),
                 target,
@@ -300,8 +303,6 @@ fn attach(
             TargetSpec::Dump(path.into())
         }
     };
-    spec.validate()
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
     // Opening can take seconds (symbol downloads); other Python threads run.
     let actor = py
         .detach(|| Actor::spawn(move || open_session(&spec, &mut |line| eprintln!("{line}"))))

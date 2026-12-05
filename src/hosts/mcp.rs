@@ -40,7 +40,7 @@ use crate::hosts::repl::{
     RemoteClient, ReplStore, StopWaitBudget, open_session, run_remote_command,
 };
 use crate::session::{COMMAND_THREAD_STACK, RunStatus, Session};
-use crate::{Backend, TargetSpec};
+use crate::{Backend, DbgsrvTarget, TargetSpec};
 
 use self::output::OutputStore;
 
@@ -149,7 +149,16 @@ fn spawn_session(spec: TargetSpec) -> anyhow::Result<(mpsc::UnboundedSender<Comm
     );
     let actor_thread = std::thread::Builder::new().stack_size(COMMAND_THREAD_STACK);
     actor_thread.spawn(move || {
-        let is_dump = matches!(spec, TargetSpec::Dump(_));
+        // A dump never runs. A created process is held at its first event so
+        // the agent can set breakpoints before any of its code runs.
+        let stays_halted = matches!(
+            spec,
+            TargetSpec::Dump(_)
+                | TargetSpec::Dbgsrv {
+                    target: DbgsrvTarget::Create { .. },
+                    ..
+                }
+        );
         let mut actor = match open_session(&spec, &mut |line| eprintln!("{line}")) {
             Ok(mut ctx) => {
                 let contexts = opened_contexts(&mut ctx);
@@ -168,10 +177,10 @@ fn spawn_session(spec: TargetSpec) -> anyhow::Result<(mpsc::UnboundedSender<Comm
             }
         };
 
-        // For live targets the MCP keeps the guest running between calls;
-        // tools that need a stopped target ask the client to `interrupt`.
-        // Dumps are always halted.
-        if !is_dump && !actor.ctx.backend.is_running() {
+        // For live targets the MCP keeps the guest running between calls, as
+        // a VM or an attached process would run without a debugger; tools
+        // that need a stopped target ask the client to `interrupt`.
+        if !stays_halted && !actor.ctx.backend.is_running() {
             let _ = actor.ctx.backend.continue_execution();
         }
 
@@ -354,7 +363,7 @@ struct OpenArgs {
     )]
     backend: BackendArg,
     #[schemars(
-        description = "Connection target: KD serial endpoint for kd (a Unix socket path, or a Windows named pipe path; defaults to the platform default), listen address for kdnet (default 0.0.0.0:50000), host:port for gdb (default 127.0.0.1:1234), tcp:server=<host>,port=<port> for dbgsrv (required), absolute .dmp path for dump (required). Not used by memory."
+        description = "Connection target: KD serial endpoint for kd (a Unix socket path, or a Windows named pipe path; defaults to the platform default), listen address for kdnet (default 0.0.0.0:50000), host:port for gdb (default 127.0.0.1:1234), tcp:server=<host>,port=<port> or npipe:[server=<host>,]pipe=<name>, with optional ,password=<secret>, for dbgsrv (required), absolute .dmp path for dump (required). Not used by memory."
     )]
     connect: Option<String>,
     #[schemars(
@@ -372,11 +381,11 @@ struct OpenArgs {
     memory_source: Option<MemorySourceArg>,
     #[schemars(
         range(min = 1),
-        description = "The process to debug over dbgsrv, by process id. Exactly one of 'process' and 'create' is required for dbgsrv, and neither is valid for any other backend."
+        description = "The process to debug over dbgsrv, by process id. It keeps running once attached; 'break' stops it. Exactly one of 'process' and 'create' is required for dbgsrv, and neither is valid for any other backend."
     )]
     process: Option<u32>,
     #[schemars(
-        description = "A command line to start under the debugger over dbgsrv. Exactly one of 'process' and 'create' is required for dbgsrv, and neither is valid for any other backend."
+        description = "A command line to start under the debugger over dbgsrv. The process is held at its first debug event, before its own code runs, so breakpoints can be set before 'g'. Exactly one of 'process' and 'create' is required for dbgsrv, and neither is valid for any other backend."
     )]
     create: Option<String>,
 }
@@ -1119,7 +1128,7 @@ impl NtoseyeMcp {
                 }
                 let connect = connect
                     .ok_or_else(|| invalid_params("dbgsrv requires 'connect' (the endpoint)"))?;
-                let target = crate::DbgsrvTarget::from_options(process, create).map_err(|err| {
+                let target = DbgsrvTarget::from_options(process, create).map_err(|err| {
                     invalid_params(match err {
                         Error::InvalidArgument(message) => message,
                         other => other.to_string(),

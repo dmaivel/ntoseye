@@ -39,7 +39,7 @@ use crate::nt::symbols::{CodeFrame, SourceLocation, parse_source_paths, parse_sy
 use crate::nt::target::ReloadScope;
 use crate::session::typeview::Expand;
 use crate::session::{Cancel, Motion, RunOutcome, Session, StepMode};
-use crate::{Backend, TargetSpec};
+use crate::{Backend, DbgsrvTarget, TargetSpec};
 
 use breakpoints::{BreakpointState, Owned};
 use run_control::{StepInProgress, StepRequest};
@@ -852,9 +852,10 @@ fn share_cancel(session: &mut Session, cancel: &Arc<AtomicBool>) {
     session.target.set_interrupt(Arc::clone(cancel));
 }
 
-/// Build a target spec from `launch`/`attach` arguments. Kernel debugging has
-/// no process to launch, so both requests mean the same thing. A KD or KDNET
-/// target that names no `memorySource` takes `default_memory_source`.
+/// Build a target spec from `launch`/`attach` arguments. Both requests mean
+/// the same thing: the arguments, not the request, say whether a dbgsrv
+/// process is started (`create`). A KD or KDNET target that names no
+/// `memorySource` takes `default_memory_source`.
 fn target_spec(
     default_memory_source: KdMemorySource,
     args: &Value,
@@ -865,6 +866,11 @@ fn target_spec(
             .ok_or_else(|| "dump must be the path of a dump file".to_string())?;
         if args.get("kdHandshakeTimeout").is_some() {
             return Err("dump does not use 'kdHandshakeTimeout'".to_string());
+        }
+        for name in ["process", "create"] {
+            if args.get(name).is_some() {
+                return Err(format!("dump does not use '{name}'"));
+            }
         }
         return Ok(TargetSpec::Dump(PathBuf::from(dump)));
     }
@@ -883,6 +889,11 @@ fn target_spec(
     if backend == Backend::DbgSrv {
         // A process server debugs one user-mode process, which the request
         // names: attaching to a kernel over it is not a thing.
+        for name in ["kdnetKey", "kdHandshakeTimeout", "memorySource"] {
+            if args.get(name).is_some() {
+                return Err(format!("dbgsrv does not use '{name}'"));
+            }
+        }
         let connect = arg_str(args, "connect")
             .ok_or_else(|| "dbgsrv requires 'connect' (the endpoint)".to_string())?;
         let process = args
@@ -894,16 +905,20 @@ fn target_spec(
             })
             .transpose()?;
         let create = arg_str(args, "create");
-        let target =
-            crate::DbgsrvTarget::from_options(process, create).map_err(|error| match error {
-                Error::InvalidArgument(message) => message,
-                other => other.to_string(),
-            })?;
+        let target = DbgsrvTarget::from_options(process, create).map_err(|error| match error {
+            Error::InvalidArgument(message) => message,
+            other => other.to_string(),
+        })?;
         let spec = TargetSpec::Dbgsrv { connect, target };
         return spec.validate().map(|()| spec).map_err(|error| match error {
             Error::InvalidArgument(message) => message,
             other => other.to_string(),
         });
+    }
+    for name in ["process", "create"] {
+        if args.get(name).is_some() {
+            return Err(format!("'{name}' is only valid for dbgsrv"));
+        }
     }
     let memory_source = match arg_str(args, "memorySource") {
         Some(source) => source.parse::<KdMemorySource>()?,

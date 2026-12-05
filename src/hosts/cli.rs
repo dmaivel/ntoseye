@@ -13,7 +13,7 @@ use crate::hosts::gdbserver;
 use crate::hosts::mcp;
 use crate::hosts::repl::native;
 use crate::{
-    Backend, TargetSpec,
+    Backend, DbgsrvTarget, TargetSpec,
     backend::kd::{KdMemorySource, handshake_timeout},
     base::{
         diagnostics,
@@ -496,7 +496,7 @@ fn run(cli: Cli) -> Result<i32> {
                     .to_string(),
             ));
         }
-        if args.dump.is_some() && args.connect.is_none() {
+        if args.dump.is_some() {
             return Err(Error::DebugInfo(
                 "--dump opens a crash dump, which the dbgsrv backend does not".to_string(),
             ));
@@ -656,7 +656,7 @@ fn run(cli: Cli) -> Result<i32> {
 fn live_spec(args: &TargetOptions, backend: Backend) -> TargetSpec {
     if backend == Backend::DbgSrv {
         // Exactly one of --process and --create was validated above.
-        let target = crate::DbgsrvTarget::from_options(args.process, args.create.clone())
+        let target = DbgsrvTarget::from_options(args.process, args.create.clone())
             .expect("dbgsrv target validated above");
         return TargetSpec::Dbgsrv {
             connect: args.connect.clone().unwrap_or_default(),

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::arch::{ArgumentLocation, RegisterFile, RegisterMap};
 use crate::backend::dbg_backend::{DebugCapability, processor_index_from_backend_thread_id};
+use crate::backend::userlive::{backend_thread_id as live_thread_id, parse_backend_thread_id};
 use crate::base::error::{Error, Result};
 use crate::base::memory::DTB_IDENTITY;
 use crate::base::types::VirtAddr;
@@ -17,7 +18,9 @@ use crate::nt::unwind::{
     UNKNOWN_CONTEXT, guest_vp_running, halted_in_windows_hypervisor, resolve_thread_trace_context,
     resolve_thread_trace_context_at, saved_vtls, try_format_symbol, try_format_symbol_at,
 };
-use crate::session::{Selection, Session, ThreadContext, UserThreadSummary, VcpuInfo};
+use crate::session::{
+    ContinueOutcome, Selection, Session, ThreadContext, UserThreadSummary, VcpuInfo,
+};
 
 pub(super) fn update_target_context_from_registers(
     target: &mut Target,
@@ -525,25 +528,53 @@ impl Session {
 
     /// The threads a user-mode target has, each with where its context
     /// stopped: a minidump's captured threads, or a live process's. `None` on
-    /// a kernel target. A live process's registers are read for each thread,
-    /// so the script the caller's selection was on is restored before it
+    /// a kernel target. A live process's registers are read one thread at a
+    /// time, and the caller's selected thread is selected again before this
     /// returns.
     pub fn user_threads(&mut self) -> Option<Vec<UserThreadSummary>> {
-        if self.target.phys.is_user_live() {
-            return self.live_user_threads();
+        let mut threads = self.user_thread_list()?;
+        self.locate_user_threads(&mut threads);
+        Some(threads)
+    }
+
+    /// [`Self::user_threads`] without where each thread stopped: `rip` and
+    /// `symbol` are unset, so no register is read. For choosing threads
+    /// rather than showing them.
+    pub fn user_thread_list(&self) -> Option<Vec<UserThreadSummary>> {
+        if let Some(process) = self.target.live_user_process() {
+            let exception = self.live_exception_tid();
+            return Some(
+                process
+                    .threads()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, thread)| {
+                        let id = live_thread_id(thread.tid);
+                        UserThreadSummary {
+                            index,
+                            current: id.eq_ignore_ascii_case(&self.current_thread),
+                            id,
+                            tid: thread.tid,
+                            suspend_count: 0,
+                            teb: thread.teb.unwrap_or(0),
+                            name: thread.name,
+                            symbol: None,
+                            rip: None,
+                            error: None,
+                            exception: exception == Some(thread.tid),
+                        }
+                    })
+                    .collect(),
+            );
         }
         let info = self.target.user_dump_info()?;
         let exception_thread = info.exception.as_ref().map(|exception| exception.thread_id);
-        let trace = resolve_thread_trace_context(&self.target, 0);
         Some(
             info.threads
                 .iter()
                 .enumerate()
                 .map(|(index, thread)| {
                     let id = info.backend_thread_id(thread.tid);
-                    let rip = thread.context.as_ref().ok().map(|raw| {
-                        RegisterFile::from_context(info.arch, raw).instruction_pointer()
-                    });
                     UserThreadSummary {
                         index,
                         current: id.eq_ignore_ascii_case(&self.current_thread),
@@ -552,8 +583,8 @@ impl Session {
                         suspend_count: thread.suspend_count,
                         teb: thread.teb,
                         name: thread.name.clone(),
-                        symbol: rip.and_then(|rip| try_format_symbol(&self.target, &trace, rip)),
-                        rip,
+                        symbol: None,
+                        rip: None,
                         error: thread.context.as_ref().err().cloned(),
                         exception: exception_thread == Some(thread.tid),
                     }
@@ -562,31 +593,38 @@ impl Session {
         )
     }
 
-    /// The live process's threads, with the PC each would run at. Every
-    /// thread's `CONTEXT` is read through the backend in turn, and the
-    /// caller's selected thread is restored before returning.
-    fn live_user_threads(&mut self) -> Option<Vec<UserThreadSummary>> {
-        let threads = self.target.live_user_process()?.threads();
-        let original = self.current_thread.clone();
-        let mut summaries = Vec::with_capacity(threads.len());
-        for (index, thread) in threads.iter().enumerate() {
-            let id = crate::backend::userlive::backend_thread_id(thread.tid);
-            let mut summary = UserThreadSummary {
-                index,
-                current: id.eq_ignore_ascii_case(&self.current_thread),
-                id: id.clone(),
-                tid: thread.tid,
-                suspend_count: 0,
-                teb: thread.teb.unwrap_or(0),
-                name: thread.name.clone(),
-                symbol: None,
-                rip: None,
-                error: None,
-                exception: false,
+    /// Fill in where each of `threads`, from [`Self::user_thread_list`],
+    /// stopped. A live process's registers are read through the backend in
+    /// turn, and the caller's selected thread is restored before returning.
+    pub fn locate_user_threads(&mut self, threads: &mut [UserThreadSummary]) {
+        if self.target.phys.is_user_live() {
+            self.locate_live_user_threads(threads);
+            return;
+        }
+        let Some(info) = self.target.user_dump_info() else {
+            return;
+        };
+        let trace = resolve_thread_trace_context(&self.target, 0);
+        for summary in threads {
+            let Some(Ok(raw)) = info
+                .threads
+                .get(summary.index)
+                .map(|thread| &thread.context)
+            else {
+                continue;
             };
+            let rip = RegisterFile::from_context(info.arch, raw).instruction_pointer();
+            summary.rip = Some(rip);
+            summary.symbol = try_format_symbol(&self.target, &trace, rip);
+        }
+    }
+
+    fn locate_live_user_threads(&mut self, threads: &mut [UserThreadSummary]) {
+        let original = self.current_thread.clone();
+        for summary in threads.iter_mut() {
             match self
                 .backend
-                .set_current_thread(&id)
+                .set_current_thread(&summary.id)
                 .and_then(|()| self.backend.read_registers())
             {
                 Ok(registers) => {
@@ -597,7 +635,6 @@ impl Session {
                 }
                 Err(error) => summary.error = Some(error.to_string()),
             }
-            summaries.push(summary);
         }
         if !original.is_empty() {
             let _ = self.backend.set_current_thread(&original);
@@ -605,12 +642,27 @@ impl Session {
         // Names are formatted once the selection is back where it was: the
         // lookup reads memory in the current scope.
         let dtb = self.target.current_dtb();
-        for summary in &mut summaries {
+        for summary in threads {
             if let Some(rip) = summary.rip {
                 summary.symbol = try_format_symbol_at(&self.target, dtb, rip);
             }
         }
-        Some(summaries)
+    }
+
+    /// The thread a live process's current stop raised its exception on;
+    /// `None` when the stop is not an exception.
+    pub(super) fn live_exception_tid(&self) -> Option<u32> {
+        if !matches!(
+            &self.current_stop,
+            Some(ContinueOutcome::Stopped {
+                exception_code: Some(_),
+                ..
+            })
+        ) {
+            return None;
+        }
+        let id = self.last_event.as_ref()?.stop.thread_id.as_deref()?;
+        parse_backend_thread_id(id)
     }
 
     /// Inspect every backend execution context (vCPU): its RIP, the address space

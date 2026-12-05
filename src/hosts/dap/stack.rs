@@ -101,6 +101,12 @@ impl Server {
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        // A user target's ids are its thread list: reading each thread's
+        // registers for a label nobody shows would cost a round trip apiece.
+        if let Some(threads) = session.user_thread_list() {
+            self.set_threads(threads.into_iter().map(|thread| thread.id).collect());
+            return;
+        }
         let ids: Vec<String> = match thread_table(session) {
             Ok(threads) => threads.into_iter().map(|(id, _)| id).collect(),
             Err(_) => vec![session.current_thread.clone()],

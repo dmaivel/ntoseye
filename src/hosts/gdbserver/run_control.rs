@@ -343,10 +343,7 @@ impl Server<'_> {
                 self.planted.clear();
                 SIGTRAP
             }
-            StopKind::ProcessExited { exit_code } => {
-                self.note(format!("process exited ({exit_code:#x})"));
-                SIGTRAP
-            }
+            StopKind::ProcessExited { .. } => unreachable!("stop_reply answers an exit"),
         };
         signal_only(signal)
     }

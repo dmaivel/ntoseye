@@ -1071,7 +1071,7 @@ impl ReplState<'_> {
     pub fn cmd_tilde(&mut self, line: &str) -> Result<Flow> {
         let body = line.trim().strip_prefix('~').unwrap_or_default();
         if self.ctx.target.is_user_target() {
-            self.cmd_tilde_user_dump(body, line);
+            self.cmd_tilde_user(body, line);
             return Ok(Flow::Continue);
         }
         // A processor is named by its number, as `~` lists it.
@@ -1190,38 +1190,48 @@ impl ReplState<'_> {
         self.caches.refresh_symbol_context(&self.ctx.target);
     }
 
-    /// `~` on a user-mode minidump, over its captured threads as WinDbg's
-    /// user-mode `~` does: `~` lists them; `~N`, `~~[tid]`, `~.` (the
-    /// current thread), `~#` (the exception's), and `~*` name threads, which
-    /// are listed, or with `s` selected, with `k` or `r` shown.
-    fn cmd_tilde_user_dump(&mut self, body: &str, line: &str) {
+    /// `~` on a user-mode target, over a minidump's captured threads or a
+    /// live process's, as WinDbg's user-mode `~` does: `~` lists them; `~N`,
+    /// `~~[tid]`, `~.` (the current thread), `~#` (the exception's), and `~*`
+    /// name threads, which are listed, or with `s` selected, with `k` or `r`
+    /// shown. Only a listing reads where the threads stopped.
+    fn cmd_tilde_user(&mut self, body: &str, line: &str) {
         const USAGE: &str = "expected ~, ~N, ~~[tid], ~., ~#, or ~*, then s, a k command, or r";
-        let Some(threads) = self.ctx.user_threads() else {
+        let Some(mut threads) = self.ctx.user_thread_list() else {
             return;
         };
+        let holder = if self.ctx.target.phys.is_user_live() {
+            "the process"
+        } else {
+            "the minidump"
+        };
         if body.is_empty() {
+            self.ctx.locate_user_threads(&mut threads);
             print_user_threads(&threads);
             return;
         }
-        let (selected, suffix): (Vec<UserThreadSummary>, &str) = if let Some(rest) =
+        let (mut selected, suffix): (Vec<UserThreadSummary>, &str) = if let Some(rest) =
             body.strip_prefix('*')
         {
-            (threads.clone(), rest)
+            (threads, rest)
         } else if let Some(rest) = body.strip_prefix('.') {
             (
                 threads
-                    .iter()
+                    .into_iter()
                     .filter(|thread| thread.current)
-                    .cloned()
                     .collect(),
                 rest,
             )
         } else if let Some(rest) = body.strip_prefix('#') {
-            let Some(thread) = threads.iter().find(|thread| thread.exception) else {
-                error!("the minidump records no exception, so no thread raised one");
+            let Some(thread) = threads.into_iter().find(|thread| thread.exception) else {
+                if self.ctx.target.phys.is_user_live() {
+                    error!("the process is not stopped at an exception, so no thread raised one");
+                } else {
+                    error!("the minidump records no exception, so no thread raised one");
+                }
                 return;
             };
-            (vec![thread.clone()], rest)
+            (vec![thread], rest)
         } else if let Some(rest) = body.strip_prefix("~[") {
             let Some((expression, rest)) = rest.split_once(']') else {
                 error!("'{line}' has no closing ']'; {USAGE}");
@@ -1230,28 +1240,32 @@ impl ReplState<'_> {
             let Some(tid) = self.eval_or_report(expression) else {
                 return;
             };
-            let Some(thread) = threads.iter().find(|thread| u64::from(thread.tid) == tid.0) else {
-                error!("the minidump has no thread with id {:#x}", tid.0);
+            let Some(thread) = threads
+                .into_iter()
+                .find(|thread| u64::from(thread.tid) == tid.0)
+            else {
+                error!("{holder} has no thread with id {:#x}", tid.0);
                 return;
             };
-            (vec![thread.clone()], rest)
+            (vec![thread], rest)
         } else {
             let digits = body.chars().take_while(|ch| ch.is_ascii_digit()).count();
             let Some(index) = body[..digits].parse::<usize>().ok() else {
                 error!("invalid thread selector '{line}'; {USAGE}");
                 return;
             };
-            let Some(thread) = threads.get(index) else {
-                error!(
-                    "thread {index} out of range (the minidump holds {} threads)",
-                    threads.len()
-                );
+            let count = threads.len();
+            let Some(thread) = threads.into_iter().nth(index) else {
+                error!("thread {index} out of range ({holder} holds {count} threads)");
                 return;
             };
-            (vec![thread.clone()], &body[digits..])
+            (vec![thread], &body[digits..])
         };
         match suffix.trim() {
-            "" => print_user_threads(&selected),
+            "" => {
+                self.ctx.locate_user_threads(&mut selected);
+                print_user_threads(&selected);
+            }
             "s" => {
                 let [thread] = selected.as_slice() else {
                     error!("'{line}' names {} threads; s selects one", selected.len());

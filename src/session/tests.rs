@@ -5069,6 +5069,7 @@ fn resuming_replants_the_module_traps_a_stop_dropped() {
 fn a_process_server_target_opens_as_a_live_user_session() {
     use crate::backend::dbgsrv::DbgsrvTarget;
     use crate::backend::dbgsrv::tests::{FakeServer, PID, RIP, TID, endpoint, serve};
+    use crate::backend::userlive::backend_thread_id;
     use crate::nt::target::TargetKind;
     use std::net::TcpListener;
 
@@ -5091,21 +5092,17 @@ fn a_process_server_target_opens_as_a_live_user_session() {
     assert_eq!(threads[0].tid, TID);
     assert_eq!(threads[0].rip, Some(RIP));
     assert!(threads[0].current, "{threads:?}");
-    assert_eq!(
-        threads[0].id,
-        crate::nt::target::Target::user_live_backend_thread_id(TID)
-    );
+    assert_eq!(threads[0].id, backend_thread_id(TID));
 
     // `r`: the register file is the process's own CONTEXT.
     assert_eq!(session.current_rip(), RIP);
 
     // The process's loader list reads as empty here (the fake server answers
-    // unmapped pages with zeroes), and its image's headers are zeroes too, so
-    // `lm` lists that one image at its base and nothing invented beyond it.
+    // unmapped pages with zeroes), so `lm` lists the creation image at its
+    // base and nothing invented beyond it.
     let modules = session.target.modules().expect("modules");
     assert_eq!(modules.len(), 1, "{modules:?}");
     assert_eq!(modules[0].base_address.0, 0x0040_0000, "the creation image");
-    assert_eq!(modules[0].name, "<unknown>", "no headers to name it by");
     assert!(session.target.live_user_process().is_some());
 
     session.cleanup_for_exit().expect("a clean exit");

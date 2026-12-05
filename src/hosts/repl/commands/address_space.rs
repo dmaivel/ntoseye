@@ -315,9 +315,16 @@ fn describe(
     address: VirtAddr,
 ) -> Result<AddressDescription> {
     memory.require_virtual()?;
+    if session.target.phys.is_user_live() {
+        return Err(Error::InvalidArgument(
+            "a live process describes an address with `!address <address>`, which reports \
+             the region that holds it"
+                .to_string(),
+        ));
+    }
     if session.target.is_user_target() {
         return Err(Error::InvalidArgument(
-            "a user-mode target describes an address with \
+            "a user-mode minidump describes an address with \
              Debugger.user_dump.address_report(address)"
                 .to_string(),
         ));
