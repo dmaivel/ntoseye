@@ -21,7 +21,8 @@ A WinDbg-like Windows debugger for Linux, macOS, and Windows, with support for k
 - Public and private PDB symbols, source lines, and local variables
 - Conditional and deferred breakpoints, hardware watchpoints, and breakpoint commands
 - [KD/KDNET, QEMU GDB, and passive memory backends](https://ntoseye.com/setup/backends/)
-- User-mode debugging in any process from the kernel debugger, or of [a single process through `dbgsrv.exe`](https://ntoseye.com/setup/backends/#debugging-a-user-mode-process-over-a-process-server), as with `cdb -premote`
+- User-mode debugging of any process from the kernel debugger
+- [Single-process debugging through `dbgsrv.exe`, like `cdb -premote`](https://ntoseye.com/setup/backends/#debugging-a-user-mode-process-over-a-process-server)
 - [Kernel crash dump and user-mode minidump analysis](https://ntoseye.com/using/dumps/)
 - [VBS secure kernel (VTL1) and trustlet inspection](https://ntoseye.com/vbs/secure-kernel/)
 - [Windows hypervisor (Hyper-V) debugging](https://ntoseye.com/vbs/)
