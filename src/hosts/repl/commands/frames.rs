@@ -726,7 +726,16 @@ fn registers(
                             Err(e) => error!("{e}"),
                         }
                     }
-                    Err(e) => error!("{e}"),
+                    // A part of a register (`eax`, `eip`) or its other name,
+                    // as a recovered frame's `r` reads them.
+                    Err(e) => {
+                        match state.ctx.target.registers.as_ref().and_then(|values| {
+                            lookup_register(state.ctx.target.arch(), values, &name)
+                        }) {
+                            Some(value) => shown.push(format!("{name}={}", ui::addr(value))),
+                            None => error!("{e}"),
+                        }
+                    }
                 }
             }
             if !shown.is_empty() {
