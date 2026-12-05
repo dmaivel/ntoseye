@@ -486,6 +486,26 @@ impl Session {
 
         if event.modules_changed || event.module_event.is_some() {
             let surfaced = match event.module_event.clone() {
+                // A live process's own image: its module list is read again
+                // here so the deferred breakpoints that wait on a loading
+                // image are armed before it runs. An unloading one has left
+                // the loader lists already, so it is named from the list as
+                // it stood.
+                notification if self.target.phys.is_user_live() => {
+                    let unloading = notification
+                        .as_ref()
+                        .filter(|notification| notification.kind == ModuleEvent::Unload)
+                        .and_then(|notification| self.live_module_at(notification.base));
+                    self.unreported_module_change = self.refresh_modules_on_stop();
+                    notification.and_then(|notification| {
+                        let module = match notification.kind {
+                            ModuleEvent::Load => self.live_module_at(notification.base),
+                            ModuleEvent::Unload => unloading,
+                        }?;
+                        self.module_event_to_surface(notification.kind, module)
+                            .map(|module| (notification.kind, module))
+                    })
+                }
                 // A user-mode image changes no kernel module list. Where the
                 // user-image trap fires as well, it reports this mapping
                 // too, before or after Windows does, and the second report
@@ -961,6 +981,16 @@ impl Session {
             .ok()?
             .into_iter()
             .find(|module| module.base_address == base)
+    }
+
+    /// The live process's image at `base`, from its module list as last
+    /// refreshed.
+    fn live_module_at(&self, base: VirtAddr) -> Option<ModuleInfo> {
+        self.target
+            .live_modules()?
+            .iter()
+            .find(|module| module.base_address == base)
+            .cloned()
     }
 
     /// Apply the `sx* ld` or `sx* ud` filters to `kind` for `module`: the

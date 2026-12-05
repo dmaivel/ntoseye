@@ -146,7 +146,7 @@ wire_struct! {
     pub struct OutputDebugStringInfo {
         address: u64,
         wide: u16,
-        /// The string's length in characters, without its terminator.
+        /// The string's length in characters, its terminator included.
         length: u16,
         alignment: u32,
     } = 16
@@ -177,8 +177,8 @@ pub enum DebugEvent {
         teb: u64,
         start_address: u64,
     },
-    /// The created process: its image, the handles a remote debugger is
-    /// given for it and its first thread, and where its name is.
+    /// The created process: its image, and the handles a remote debugger is
+    /// given for it and its first thread.
     CreateProcess {
         process_id: u32,
         thread_id: u32,
@@ -186,8 +186,6 @@ pub enum DebugEvent {
         thread_handle: u64,
         image_base: u64,
         teb: u64,
-        image_name: u64,
-        image_name_wide: bool,
     },
     ExitThread {
         process_id: u32,
@@ -199,12 +197,12 @@ pub enum DebugEvent {
         thread_id: u32,
         exit_code: u32,
     },
+    /// A mapped image: `image_name` is the address of a pointer to its path,
+    /// either of which may be null.
     LoadDll {
         process_id: u32,
         thread_id: u32,
         base: u64,
-        debug_info_offset: u32,
-        debug_info_size: u32,
         image_name: u64,
         image_name_wide: bool,
     },
@@ -295,8 +293,6 @@ pub fn decode(bytes: &[u8]) -> Result<DebugEvent> {
                 thread_handle: info.thread_handle,
                 image_base: info.image_base,
                 teb: info.teb,
-                image_name: info.image_name,
-                image_name_wide: info.image_name_wide != 0,
             }
         }
         EXIT_THREAD_DEBUG_EVENT => DebugEvent::ExitThread {
@@ -315,8 +311,6 @@ pub fn decode(bytes: &[u8]) -> Result<DebugEvent> {
                 process_id,
                 thread_id,
                 base: info.base,
-                debug_info_offset: info.debug_info_offset,
-                debug_info_size: info.debug_info_size,
                 image_name: info.image_name,
                 image_name_wide: info.image_name_wide != 0,
             }
@@ -415,7 +409,7 @@ mod tests {
     }
 
     #[test]
-    fn a_load_dll_event_names_the_image_and_where_its_debug_directory_is() {
+    fn a_load_dll_event_names_the_image_and_where_its_name_is() {
         let mut bytes = event(LOAD_DLL_DEBUG_EVENT, 1, 2);
         let info = LoadDllDebugInfo {
             file: 0,
@@ -435,8 +429,6 @@ mod tests {
                 process_id: 1,
                 thread_id: 2,
                 base: 0x1000_0000,
-                debug_info_offset: 0x200,
-                debug_info_size: 0x1c,
                 image_name: 0x3000,
                 image_name_wide: true,
             }

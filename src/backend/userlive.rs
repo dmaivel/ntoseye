@@ -77,6 +77,15 @@ pub struct LiveUserThread {
     pub name: Option<String>,
 }
 
+/// An image the process mapped, as its load event reports it. The event comes
+/// as the image is mapped, before the loader links it into its lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveImage {
+    pub base: u64,
+    /// The image's path, when the event names one the debugger could read.
+    pub path: Option<String>,
+}
+
 /// Live process metadata shared between a user-mode backend and the Windows
 /// model above it, so thread creation and exit stay visible to inspection
 /// commands without copying or exposing backend handles.
@@ -91,6 +100,8 @@ pub struct LiveProcessInfo {
     /// The file name of the command line this session created, if one was.
     pub image_hint: Option<String>,
     pub threads: Vec<LiveUserThread>,
+    /// Images reported by load events and not unloaded since, in load order.
+    pub images: Vec<LiveImage>,
 }
 
 impl LiveProcessInfo {
@@ -124,10 +135,6 @@ impl LiveProcessState {
         Self {
             inner: Arc::new(Mutex::new(info)),
         }
-    }
-
-    pub fn snapshot(&self) -> LiveProcessInfo {
-        self.with(Clone::clone)
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&LiveProcessInfo) -> R) -> R {

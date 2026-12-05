@@ -12,6 +12,7 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use zerocopy::{FromBytes, IntoBytes};
 
@@ -22,7 +23,7 @@ use crate::backend::dbg_backend::DebugBackend;
 use crate::backend::userlive::{MemoryBasicInformation, backend_thread_id};
 use crate::base::bytes::{read_u32, read_u64, write_u32, write_u64};
 use crate::base::error::{Error, Result};
-use crate::base::ntstatus::STATUS_BREAKPOINT;
+use crate::base::ntstatus::{STATUS_BREAKPOINT, STATUS_SINGLE_STEP};
 
 use super::backend::{DbgsrvBackend, DbgsrvTarget};
 use super::client::DbgsrvClient;
@@ -31,7 +32,7 @@ use super::events::{
     CreateThreadDebugInfo, DEBUG_EVENT_HEADER_SIZE, DEBUG_EVENT_SIZE, DebugEventName,
     EXCEPTION_DEBUG_EVENT, EXCEPTION_MAXIMUM_PARAMETERS, EXIT_PROCESS_DEBUG_EVENT,
     EXIT_THREAD_DEBUG_EVENT, ExceptionDebugInfo, ExceptionRecord64, ExitDebugInfo,
-    OUTPUT_DEBUG_STRING_EVENT, OutputDebugStringInfo,
+    LOAD_DLL_DEBUG_EVENT, LoadDllDebugInfo, OUTPUT_DEBUG_STRING_EVENT, OutputDebugStringInfo,
 };
 use super::layout;
 use super::service::{
@@ -42,7 +43,7 @@ use super::service::{
 use super::wire::{
     CALL_LOCKED, CALL_NO_RETURN, CALL_RETURN, Call, Guid, Handshake, IID_USER_DEBUG_SERVICES,
     Method, PASSWORD_LENGTH, PROTOCOL_VERSION, SIGNATURE, UNIQUE_USER_DEBUG_SERVICES,
-    hash_password, stub_index,
+    encode_password, stub_index,
 };
 
 /// The object id the fake server hands out in its handshake.
@@ -60,14 +61,21 @@ const TEB: u64 = 0x7ff0_1000;
 /// The fake `CONTEXT`'s instruction pointer.
 pub(crate) const RIP: u64 = 0x0040_1000;
 
-/// A `CONTEXT` the fake server hands back: only the instruction pointer is
-/// set, which is what the backend reads.
-fn fake_context(arch: Arch) -> Vec<u8> {
+/// A `CONTEXT` the fake server hands back: only the instruction pointer and
+/// the single-step flag are set, which is what the backend reads.
+fn fake_context(arch: Arch, pc: u64, trap: bool) -> Vec<u8> {
     let mut context = vec![0u8; arch.context_size()];
     let layout = arch.register_map();
     let flags = arch.context_flags();
     write_u32(&mut context, flags.offset, flags.all);
-    let _ = layout.write_u64(arch.pc_register(), &mut context, RIP);
+    let _ = layout.write_u64(arch.pc_register(), &mut context, pc);
+    if trap {
+        let _ = layout.write_u64(
+            arch.flags_register(),
+            &mut context,
+            arch.single_step_flag_mask(),
+        );
+    }
     context
 }
 
@@ -86,14 +94,14 @@ fn debug_event(code: u32, process_id: u32, thread_id: u32, payload: &[u8]) -> Ve
     bytes
 }
 
-/// The exception event the fake server reports for a breakpoint.
-fn breakpoint_event() -> Vec<u8> {
+/// The exception event the fake server reports for `code` at `address`.
+fn exception_event(code: u32, address: u64) -> Vec<u8> {
     let info = ExceptionDebugInfo {
         record: ExceptionRecord64 {
-            code: STATUS_BREAKPOINT,
+            code,
             flags: 0,
             record: 0,
-            address: RIP,
+            address,
             number_parameters: 0,
             alignment: 0,
             parameters: [0; EXCEPTION_MAXIMUM_PARAMETERS],
@@ -103,6 +111,27 @@ fn breakpoint_event() -> Vec<u8> {
     };
     debug_event(EXCEPTION_DEBUG_EVENT, PID, TID, info.as_bytes())
 }
+
+/// The exception event the fake server reports for a breakpoint.
+fn breakpoint_event() -> Vec<u8> {
+    exception_event(STATUS_BREAKPOINT, RIP)
+}
+
+/// The fake process's one thread running code, for a server that executes
+/// it (see [`FakeServer::running_code`]): every byte is a one-byte
+/// instruction, and `int3` (`0xcc`) traps.
+struct FakeCpu {
+    pc: u64,
+    /// The single-step flag, as the last `SetContext` left it.
+    trap: bool,
+    /// Continued since the last event.
+    resumed: bool,
+    /// Every instruction single-stepped, by address.
+    stepped: Vec<u64>,
+}
+
+/// How far a run goes without an `int3` before the fake process exits.
+const FAKE_CODE_SIZE: u64 = 0x100;
 
 /// Every call a client made, as `(stub index, request body)`.
 type CallLog = Arc<Mutex<Vec<(u16, Vec<u8>)>>>;
@@ -129,6 +158,9 @@ pub(crate) struct FakeServer {
     contexts: ContextLog,
     /// Optional expected 32-byte hashed connection password.
     expected_password: Option<[u8; PASSWORD_LENGTH]>,
+    /// The thread executing code, once [`Self::running_code`] says so;
+    /// otherwise every event comes from `events`.
+    cpu: Option<Mutex<FakeCpu>>,
 }
 
 impl FakeServer {
@@ -169,11 +201,71 @@ impl FakeServer {
             inserted: Arc::new(AtomicBool::new(false)),
             contexts: Arc::new(Mutex::new(Vec::new())),
             expected_password: None,
+            cpu: None,
         }
     }
 
+    /// Execute the process's code once its creation is reported: a
+    /// continue runs the thread from [`RIP`] to the next `int3`, or one
+    /// instruction with the single-step flag set, and reports what it hit,
+    /// with the context's pc on the `int3` as Windows reports it.
+    pub(crate) fn running_code(mut self) -> Self {
+        self.events.get_mut().unwrap().truncate(1);
+        let memory = self.memory.get_mut().unwrap();
+        for address in RIP..RIP + FAKE_CODE_SIZE {
+            memory.insert(address, 0x90);
+        }
+        self.cpu = Some(Mutex::new(FakeCpu {
+            pc: RIP,
+            trap: false,
+            resumed: false,
+            stepped: Vec::new(),
+        }));
+        self
+    }
+
+    /// Run the thread a continue released, to the event that stops it.
+    fn execute(&self) -> Option<Vec<u8>> {
+        let mut cpu = self.cpu.as_ref()?.lock().unwrap();
+        if !std::mem::take(&mut cpu.resumed) {
+            return None;
+        }
+        let memory = self.memory.lock().unwrap();
+        let int3 = |pc: u64| memory.get(&pc) == Some(&0xcc);
+        if std::mem::take(&mut cpu.trap) && !int3(cpu.pc) {
+            let pc = cpu.pc;
+            cpu.stepped.push(pc);
+            cpu.pc += 1;
+            return Some(exception_event(STATUS_SINGLE_STEP, cpu.pc));
+        }
+        while cpu.pc < RIP + FAKE_CODE_SIZE {
+            if int3(cpu.pc) {
+                return Some(exception_event(STATUS_BREAKPOINT, cpu.pc));
+            }
+            cpu.pc += 1;
+        }
+        Some(debug_event(
+            EXIT_PROCESS_DEBUG_EVENT,
+            PID,
+            TID,
+            ExitDebugInfo { exit_code: 0 }.as_bytes(),
+        ))
+    }
+
+    /// The instructions the thread single-stepped, by address.
+    fn stepped(&self) -> Vec<u64> {
+        self.cpu
+            .as_ref()
+            .map_or_else(Vec::new, |cpu| cpu.lock().unwrap().stepped.clone())
+    }
+
+    /// The byte the process holds at `address`.
+    fn byte_at(&self, address: u64) -> Option<u8> {
+        self.memory.lock().unwrap().get(&address).copied()
+    }
+
     pub(crate) fn with_password(mut self, password: &str) -> Self {
-        self.expected_password = Some(hash_password(password).expect("valid password"));
+        self.expected_password = Some(encode_password(password).expect("valid password"));
         self
     }
 
@@ -274,7 +366,11 @@ impl FakeServer {
             s if s == stub_index(Method::GetThreadDataOffset) => write_u64(&mut out, 0, TEB),
             s if s == stub_index(Method::GetContext) => {
                 let size = read_u32(body, 16) as usize;
-                let context = fake_context(self.arch);
+                let (pc, trap) = self.cpu.as_ref().map_or((RIP, false), |cpu| {
+                    let cpu = cpu.lock().unwrap();
+                    (cpu.pc, cpu.trap)
+                });
+                let context = fake_context(self.arch, pc, trap);
                 out[..context.len()].copy_from_slice(&context);
                 let at = (size + 3) & !3;
                 write_u32(&mut out, at, context.len() as u32);
@@ -286,6 +382,16 @@ impl FakeServer {
                     .get(12..)
                     .map(|bytes| bytes[..size.min(bytes.len())].to_vec())
                     .unwrap_or_default();
+                if let Some(cpu) = &self.cpu {
+                    let layout = self.arch.register_map();
+                    let mut cpu = cpu.lock().unwrap();
+                    cpu.pc = layout.read_u64(self.arch.pc_register(), &context).unwrap();
+                    cpu.trap = layout
+                        .read_u64(self.arch.flags_register(), &context)
+                        .unwrap()
+                        & self.arch.single_step_flag_mask()
+                        != 0;
+                }
                 self.contexts.lock().unwrap().push((thread, context));
                 write_u32(&mut out, 0, size as u32);
             }
@@ -294,7 +400,8 @@ impl FakeServer {
                 let event = {
                     let mut events = self.events.lock().unwrap();
                     if events.is_empty() {
-                        None
+                        drop(events);
+                        self.execute()
                     } else {
                         Some(events.remove(0))
                     }
@@ -378,6 +485,11 @@ fn serve_stream<S: Read + Write>(mut stream: S, server: Arc<FakeServer>) {
             .push((call.stub_index, body.clone()));
         if call.stub_index == stub_index(Method::RequestBreakIn) {
             server.break_in.store(true, Ordering::SeqCst);
+        }
+        if call.stub_index == stub_index(Method::ContinueEvent)
+            && let Some(cpu) = &server.cpu
+        {
+            cpu.lock().unwrap().resumed = true;
         }
         if call.flags & CALL_NO_RETURN != 0 {
             continue;
@@ -494,7 +606,7 @@ fn a_client_attaches_reads_memory_and_takes_a_breakpoint_stop() {
     .expect("an attach");
     assert_eq!(backend.pid(), PID);
     assert_eq!(backend.process_handle(), PROCESS);
-    let live = backend.live_state().snapshot();
+    let live = backend.live_state().with(Clone::clone);
     assert_eq!(live.peb, Some(PEB));
     assert_eq!(live.threads.len(), 1);
     assert_eq!(live.threads[0].tid, TID);
@@ -543,10 +655,13 @@ fn a_client_attaches_reads_memory_and_takes_a_breakpoint_stop() {
     drop(client);
     handle.join().expect("the server thread");
     let calls = server.calls.lock().unwrap();
-    assert!(
+    // Detached once: dropping after `prepare_for_exit` leaves nothing to do.
+    assert_eq!(
         calls
             .iter()
-            .any(|(stub, _)| *stub == stub_index(Method::DetachProcess)),
+            .filter(|(stub, _)| *stub == stub_index(Method::DetachProcess))
+            .count(),
+        1,
         "DetachProcess"
     );
     assert!(
@@ -594,12 +709,21 @@ fn absorbed_events_continue_the_debuggee_and_sync_live_threads() {
     const EXTRA_TID: u32 = 0x2222;
     const EXTRA_HANDLE: u64 = 0x2200;
     const MSG_ADDR: u64 = 0x0050_0000;
+    const WIDE_ADDR: u64 = 0x0050_1000;
 
     let server = Arc::new(FakeServer::new(Arch::Amd64));
     {
         let mut memory = server.memory.lock().unwrap();
-        for (offset, byte) in b"hello\n".iter().enumerate() {
+        // Both lengths count the terminator, in characters.
+        for (offset, byte) in b"hello\n\0".iter().enumerate() {
             memory.insert(MSG_ADDR + offset as u64, *byte);
+        }
+        for (offset, byte) in "world\n\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .enumerate()
+        {
+            memory.insert(WIDE_ADDR + offset as u64, byte);
         }
         let mut events = server.events.lock().unwrap();
         events.truncate(1); // keep CreateProcess
@@ -622,7 +746,19 @@ fn absorbed_events_continue_the_debuggee_and_sync_live_threads() {
             OutputDebugStringInfo {
                 address: MSG_ADDR,
                 wide: 0,
-                length: 6,
+                length: 7,
+                alignment: 0,
+            }
+            .as_bytes(),
+        ));
+        events.push(debug_event(
+            OUTPUT_DEBUG_STRING_EVENT,
+            PID,
+            EXTRA_TID,
+            OutputDebugStringInfo {
+                address: WIDE_ADDR,
+                wide: 1,
+                length: 7,
                 alignment: 0,
             }
             .as_bytes(),
@@ -651,20 +787,21 @@ fn absorbed_events_continue_the_debuggee_and_sync_live_threads() {
         .expect("resume across create thread");
     let stop = backend.wait_for_stop().expect("first breakpoint stop");
     assert_eq!(stop.exception_code, Some(STATUS_BREAKPOINT));
-    assert_eq!(shared_state.snapshot().threads.len(), 2);
+    assert_eq!(shared_state.with(|info| info.threads.len()), 2);
 
-    // Resume across OutputDebugString + ExitThread into the second breakpoint:
-    // both absorbed events must issue ContinueEvent, ExitThread must close its
-    // handle, and shared state drops the exited thread.
+    // Resume across two OutputDebugStrings + ExitThread into the second
+    // breakpoint: absorbed events must issue ContinueEvent, ExitThread must
+    // close its handle, and shared state drops the exited thread.
     backend
         .continue_execution()
         .expect("resume across absorbed");
     let stop = backend.wait_for_stop().expect("second breakpoint stop");
     assert_eq!(stop.exception_code, Some(STATUS_BREAKPOINT));
-    assert_eq!(shared_state.snapshot().threads.len(), 1);
+    assert_eq!(shared_state.with(|info| info.threads.len()), 1);
     let page = backend.read_debug_output(0);
-    assert_eq!(page.lines.len(), 1);
-    assert_eq!(page.lines[0].text, "hello");
+    // Each string ends at its terminator, with only its own line end.
+    let lines: Vec<_> = page.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(lines, ["hello", "world"]);
 
     backend.prepare_for_exit(false).expect("detach");
     drop(backend);
@@ -675,8 +812,10 @@ fn absorbed_events_continue_the_debuggee_and_sync_live_threads() {
         .iter()
         .filter(|(stub, _)| *stub == stub_index(Method::ContinueEvent))
         .count();
-    // 2 explicit resumes + 3 absorbed events (CreateThread, OutputDebugString, ExitThread).
-    assert_eq!(continues, 5, "absorbed events must be continued");
+    // 2 explicit resumes + 4 absorbed events (CreateThread, two
+    // OutputDebugStrings, ExitThread) + the held breakpoint, continued before
+    // the detach.
+    assert_eq!(continues, 7, "absorbed events must be continued");
     assert!(
         calls
             .iter()
@@ -874,6 +1013,8 @@ struct MockServer {
     events: Vec<Vec<u8>>,
     closed: Arc<Mutex<Vec<u64>>>,
     writes: Arc<Mutex<Vec<u64>>>,
+    /// The process ids `DetachProcess` was called for.
+    detached: Arc<Mutex<Vec<u32>>>,
 }
 
 impl MockServer {
@@ -886,6 +1027,7 @@ impl MockServer {
             events: Vec::new(),
             closed: Arc::new(Mutex::new(Vec::new())),
             writes: Arc::new(Mutex::new(Vec::new())),
+            detached: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -917,25 +1059,17 @@ impl ProcessServer for MockServer {
         if let Some(status) = self.attach_status {
             return Err(Error::DbgsrvStatus {
                 method: Method::AttachProcess.name(),
-                stub: Method::AttachProcess.stub_index(),
+                stub: stub_index(Method::AttachProcess),
                 status,
             });
         }
-        Ok(AttachedProcess {
-            handle: PROCESS,
-            options: 0,
-        })
+        Ok(AttachedProcess { handle: PROCESS })
     }
-    fn detach_process(&mut self, _pid: u32) -> Result<()> {
+    fn detach_process(&mut self, pid: u32) -> Result<()> {
+        self.detached.lock().unwrap().push(pid);
         Ok(())
     }
-    fn create_process(
-        &mut self,
-        _command_line: &str,
-        _flags: u32,
-        _inherit_handles: bool,
-        _current_dir: Option<&str>,
-    ) -> Result<CreatedProcess> {
+    fn create_process(&mut self, _command_line: &str, _flags: u32) -> Result<CreatedProcess> {
         Ok(CreatedProcess {
             pid: PID,
             tid: TID,
@@ -978,7 +1112,7 @@ impl ProcessServer for MockServer {
         _flags_offset: u32,
         size: u32,
     ) -> Result<(Vec<u8>, u32)> {
-        Ok((fake_context(Arch::Amd64), size))
+        Ok((fake_context(Arch::Amd64, RIP, false), size))
     }
     fn set_context(&mut self, _thread: u64, context: &[u8]) -> Result<u32> {
         Ok(context.len() as u32)
@@ -1028,14 +1162,15 @@ fn a_mock_server_drives_the_backend_without_a_socket() {
         processors: 1,
         ..TargetInfo::default()
     };
-    let server = Box::new(MockServer::new(
+    let server = MockServer::new(
         info,
         vec![ThreadRecord {
             handle: THREAD,
             tid: TID,
         }],
-    ));
-    let client = Arc::new(DbgsrvClient::with_server(server, info).expect("a client"));
+    );
+    let detached = Arc::clone(&server.detached);
+    let client = Arc::new(DbgsrvClient::with_server(Box::new(server), info).expect("a client"));
     assert_eq!(client.arch(), Arch::Amd64);
     let error = DbgsrvBackend::connect(client, &DbgsrvTarget::Attach { pid: PID }, &mut |_| {})
         .err()
@@ -1044,6 +1179,9 @@ fn a_mock_server_drives_the_backend_without_a_socket() {
         error.to_string().contains("no initial debug event"),
         "{error}"
     );
+    // The attach succeeded before the open failed: the process is let go,
+    // not left frozen under a debugger that is gone.
+    assert_eq!(*detached.lock().unwrap(), [PID]);
 }
 
 #[test]
@@ -1234,24 +1372,24 @@ fn process_handle_adopted_from_zero_closes_on_drop() {
 }
 
 #[test]
-fn password_hash_matches_dbgeng_utf16_base64() {
+fn password_encoding_matches_dbgeng_utf16_base64() {
     // "a" -> UTF-16LE [0x61, 0x00] -> Base64 "YQA=", zero-padded to 32 bytes.
-    let hashed_a = hash_password("a").unwrap();
+    let hashed_a = encode_password("a").unwrap();
     assert_eq!(&hashed_a[..4], b"YQA=");
     assert!(hashed_a[4..].iter().all(|b| *b == 0));
 
     // "abc" -> UTF-16LE [0x61, 0x00, 0x62, 0x00, 0x63, 0x00] -> Base64 "YQBiAGMA".
-    let hashed_abc = hash_password("abc").unwrap();
+    let hashed_abc = encode_password("abc").unwrap();
     assert_eq!(&hashed_abc[..8], b"YQBiAGMA");
     assert!(hashed_abc[8..].iter().all(|b| *b == 0));
 
     // 12 UTF-16 code units = 24 bytes -> exactly 32 Base64 bytes (max accepted).
-    let max_pwd = hash_password("123456789012").unwrap();
+    let max_pwd = encode_password("123456789012").unwrap();
     assert!(max_pwd.iter().all(|b| *b != 0));
 
     // 13 UTF-16 code units or empty password must be refused.
-    assert!(hash_password("1234567890123").is_err());
-    assert!(hash_password("").is_err());
+    assert!(encode_password("1234567890123").is_err());
+    assert!(encode_password("").is_err());
 }
 
 #[test]
@@ -1523,5 +1661,165 @@ fn a_data_watchpoint_is_programmed_into_every_thread_and_cleared_on_exit() {
     }
 
     drop(backend);
+    handle.join().expect("the server thread");
+}
+
+/// `g` from a breakpoint steps the thread off it under the instruction it
+/// displaced and plants it again, so the run goes on to the next breakpoint
+/// rather than taking the same one again.
+#[test]
+fn a_continue_from_a_breakpoint_runs_on_to_the_next_one() {
+    use crate::TargetSpec;
+    use crate::backend::dbg_backend::ContinueDisposition;
+    use crate::base::types::VirtAddr;
+    use crate::nt::breakpoints::BreakpointConfig;
+    use crate::session::{Cancel, Motion, RunOutcome, Session};
+
+    const FIRST: u64 = RIP + 2;
+    const SECOND: u64 = RIP + 6;
+
+    let server = Arc::new(FakeServer::new(Arch::Amd64).running_code());
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let connect = endpoint(&listener);
+    let handle = serve(listener, Arc::clone(&server));
+    let mut session = Session::open(&TargetSpec::Dbgsrv {
+        connect,
+        target: DbgsrvTarget::Attach { pid: PID },
+    })
+    .expect("a live user session");
+    let first = session
+        .add_breakpoint(VirtAddr(FIRST), None, BreakpointConfig::default())
+        .expect("the first breakpoint");
+    let second = session
+        .add_breakpoint(VirtAddr(SECOND), None, BreakpointConfig::default())
+        .expect("the second breakpoint");
+    let mut go = || {
+        let outcome = session
+            .run(
+                Motion::Continue {
+                    disposition: ContinueDisposition::Handled,
+                },
+                &Cancel::within(Duration::from_secs(10)),
+            )
+            .expect("a run");
+        let RunOutcome::Stopped(stop) = outcome else {
+            panic!("no stop: {outcome:?}");
+        };
+        stop.breakpoint().map(|hit| hit.id)
+    };
+
+    assert_eq!(go(), Some(first));
+    assert_eq!(go(), Some(second), "the same breakpoint was taken again");
+    // Stepped under its own instruction (the fake steps only a byte that is
+    // no `int3`), then planted again behind it.
+    assert_eq!(server.stepped(), [FIRST]);
+    assert_eq!(server.byte_at(FIRST), Some(0xcc));
+
+    session.cleanup_for_exit().expect("a clean exit");
+    drop(session);
+    handle.join().expect("the server thread");
+}
+
+/// A load event names its image from the process's memory (either string
+/// width), lists it before the loader does, and the `sxe ld` filter naming
+/// it stops there while another image's load passes on its own.
+#[test]
+fn a_load_event_names_its_image_and_a_break_filter_stops_at_it() {
+    use crate::TargetSpec;
+    use crate::backend::dbg_backend::{ContinueDisposition, ModuleEvent};
+    use crate::base::types::VirtAddr;
+    use crate::session::exception_policy::ExceptionPolicyMode;
+    use crate::session::{Cancel, Motion, RunOutcome, Session, StopKind};
+
+    const BAR: u64 = 0x1800_0000;
+    const FOO: u64 = 0x1900_0000;
+    // Each event names a pointer slot; the string it points to follows it.
+    const BAR_NAME: u64 = 0x0060_0000;
+    const FOO_NAME: u64 = 0x0060_1000;
+
+    let server = Arc::new(FakeServer::new(Arch::Amd64));
+    {
+        let mut memory = server.memory.lock().unwrap();
+        let mut put = |at: u64, bytes: &[u8]| {
+            for (offset, byte) in bytes.iter().enumerate() {
+                memory.insert(at + offset as u64, *byte);
+            }
+        };
+        put(BAR_NAME, &(BAR_NAME + 8).to_le_bytes());
+        put(BAR_NAME + 8, b"C:\\app\\bar.dll\0");
+        put(FOO_NAME, &(FOO_NAME + 8).to_le_bytes());
+        let wide: Vec<u8> = "C:\\Windows\\System32\\foo.dll\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        put(FOO_NAME + 8, &wide);
+        let mut events = server.events.lock().unwrap();
+        events.truncate(1); // keep CreateProcess
+        for (base, image_name, image_name_wide) in [(BAR, BAR_NAME, 0), (FOO, FOO_NAME, 1)] {
+            events.push(debug_event(
+                LOAD_DLL_DEBUG_EVENT,
+                PID,
+                TID,
+                LoadDllDebugInfo {
+                    file: 0,
+                    base,
+                    debug_info_offset: 0,
+                    debug_info_size: 0,
+                    image_name,
+                    image_name_wide,
+                    alignment: [0; 6],
+                }
+                .as_bytes(),
+            ));
+        }
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let connect = endpoint(&listener);
+    let handle = serve(listener, Arc::clone(&server));
+    let mut session = Session::open(&TargetSpec::Dbgsrv {
+        connect,
+        target: DbgsrvTarget::Attach { pid: PID },
+    })
+    .expect("a live user session");
+    session
+        .set_module_event_filter(
+            ModuleEvent::Load,
+            Some("foo".into()),
+            ExceptionPolicyMode::Break,
+            None,
+        )
+        .expect("sxe ld:foo");
+
+    let outcome = session
+        .run(
+            Motion::Continue {
+                disposition: ContinueDisposition::Handled,
+            },
+            &Cancel::within(Duration::from_secs(10)),
+        )
+        .expect("a run");
+    let RunOutcome::Stopped(stop) = outcome else {
+        panic!("no stop: {outcome:?}");
+    };
+    let StopKind::ModuleLoad { module } = &stop.kind else {
+        panic!("not a module load: {:?}", stop.kind);
+    };
+    assert_eq!(module.name, "foo.dll");
+    assert_eq!(module.base_address, VirtAddr(FOO));
+    assert_eq!(module.path.as_deref(), Some(r"C:\Windows\System32\foo.dll"));
+    // The loader lists name neither yet; the load events put both in `lm`.
+    let listed: Vec<_> = session
+        .target
+        .modules()
+        .expect("modules")
+        .into_iter()
+        .map(|module| (module.name, module.base_address.0))
+        .collect();
+    for image in [("bar.dll".to_string(), BAR), ("foo.dll".to_string(), FOO)] {
+        assert!(listed.contains(&image), "{image:?} in {listed:?}");
+    }
+
+    session.cleanup_for_exit().expect("a clean exit");
+    drop(session);
     handle.join().expect("the server thread");
 }

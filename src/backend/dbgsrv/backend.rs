@@ -19,10 +19,12 @@ use crate::backend::dbg_backend::{
     DebugOutputPage, ExceptionRecord, ModuleEvent, ModuleNotification, StopEvent,
 };
 use crate::backend::userlive::{
-    LiveProcessInfo, LiveProcessState, LiveUserThread, backend_thread_id, parse_backend_thread_id,
+    LiveImage, LiveProcessInfo, LiveProcessState, LiveUserThread, backend_thread_id,
+    parse_backend_thread_id,
 };
-use crate::base::bytes::utf16le_nul_terminated;
+use crate::base::bytes::{before_nul, c_string_lossy, utf16le_nul_terminated};
 use crate::base::error::{Error, Result};
+use crate::base::memory::PAGE_SIZE;
 use crate::base::ntstatus::{DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED};
 use crate::base::types::VirtAddr;
 
@@ -53,6 +55,10 @@ const THREAD_INFO_START: u32 = 64;
 /// Retained debug-output lines (`OUTPUT_DEBUG_STRING_EVENT`), matching KD's
 /// ring capacity.
 const DEBUG_LOG_CAPACITY: usize = 4096;
+
+/// The longest image path a load event's name is read to, in bytes: a
+/// UTF-16 `UNICODE_STRING` holds at most this many.
+const IMAGE_NAME_MAX_BYTES: usize = 0xfffe;
 
 /// One thread tracked by the backend: its server handle plus the public
 /// metadata mirrored to [`LiveProcessState`].
@@ -128,6 +134,10 @@ pub struct DbgsrvBackend {
     /// The watchpoints armed in this process's threads, by slot: debug
     /// registers are per thread, so threads created later are armed from here.
     hardware: BTreeMap<usize, HardwareWatch>,
+    /// Set once the process is detached from, or its exit continued: dropping
+    /// the backend leaves the process the same way otherwise, so no error
+    /// path keeps it frozen under a debugger that is gone.
+    left: bool,
 }
 
 impl DbgsrvBackend {
@@ -169,17 +179,10 @@ impl DbgsrvBackend {
             }
             DbgsrvTarget::Create { command_line } => {
                 progress(&format!("dbgsrv: creating '{command_line}'"));
-                let hint = command_line
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_string);
-                let created = client.server().create_process(
-                    command_line,
-                    DEBUG_PROCESS_ONLY_THIS_PROCESS,
-                    false,
-                    None,
-                )?;
+                let hint = program_file_name(command_line);
+                let created = client
+                    .server()
+                    .create_process(command_line, DEBUG_PROCESS_ONLY_THIS_PROCESS)?;
                 progress(&format!(
                     "dbgsrv: created process {} (thread {:#x})",
                     created.pid, created.tid
@@ -205,7 +208,9 @@ impl DbgsrvBackend {
             image_base: None,
             image_hint,
             threads: Vec::new(),
+            images: Vec::new(),
         });
+        // From here on, dropping the backend on an error detaches.
         let mut backend = Self {
             client: Arc::clone(&client),
             pid,
@@ -226,6 +231,7 @@ impl DbgsrvBackend {
             interrupt: Arc::new(AtomicBool::new(false)),
             armed_step: None,
             hardware: BTreeMap::new(),
+            left: false,
         };
         backend.reload_threads()?;
         progress(&format!("dbgsrv: {} thread(s)", backend.threads.len()));
@@ -438,7 +444,9 @@ impl DbgsrvBackend {
         {
             // Dropping the thread closes its handle.
             self.threads.remove(index);
-            if self.current >= self.threads.len() {
+            if index < self.current {
+                self.current -= 1;
+            } else if self.current >= self.threads.len() {
                 self.current = self.threads.len().saturating_sub(1);
             }
             self.sync_live_threads();
@@ -622,9 +630,10 @@ impl DbgsrvBackend {
                 });
                 self.add_thread(thread_id, thread_handle, teb, 0);
                 self.modules_changed = true;
+                // The pc is the thread's, read from its context: the image
+                // base is no instruction it executes.
                 Some(StopEvent {
                     thread_id: Some(backend_thread_id(thread_id)),
-                    program_counter: Some(image_base),
                     ..StopEvent::default()
                 })
             }
@@ -662,8 +671,30 @@ impl DbgsrvBackend {
                     ..StopEvent::default()
                 })
             }
-            DebugEvent::LoadDll { base, .. } => Some(self.module_stop(ModuleEvent::Load, base)),
-            DebugEvent::UnloadDll { base, .. } => Some(self.module_stop(ModuleEvent::Unload, base)),
+            DebugEvent::LoadDll {
+                thread_id,
+                base,
+                image_name,
+                image_name_wide,
+                ..
+            } => {
+                let path = self.read_image_name(image_name, image_name_wide);
+                self.live_state.update(|info| {
+                    info.images.retain(|image| image.base != base);
+                    info.images.push(LiveImage {
+                        base,
+                        path: path.clone(),
+                    });
+                });
+                Some(self.module_stop(ModuleEvent::Load, thread_id, base, path))
+            }
+            DebugEvent::UnloadDll {
+                thread_id, base, ..
+            } => {
+                self.live_state
+                    .update(|info| info.images.retain(|image| image.base != base));
+                Some(self.module_stop(ModuleEvent::Unload, thread_id, base, None))
+            }
             DebugEvent::OutputDebugString {
                 address,
                 wide,
@@ -683,22 +714,78 @@ impl DbgsrvBackend {
         })
     }
 
-    fn module_stop(&mut self, kind: ModuleEvent, base: u64) -> StopEvent {
+    /// The stop a module load or unload is: the process's own image, so it
+    /// names no kernel process.
+    fn module_stop(
+        &mut self,
+        kind: ModuleEvent,
+        thread_id: u32,
+        base: u64,
+        path: Option<String>,
+    ) -> StopEvent {
         self.modules_changed = true;
         StopEvent {
+            thread_id: Some(backend_thread_id(thread_id)),
             modules_changed: true,
             module_event: Some(ModuleNotification {
                 kind,
                 base: VirtAddr(base),
                 size: 0,
-                path: None,
-                process: Some(u64::from(self.pid)),
+                path,
+                process: None,
             }),
             ..StopEvent::default()
         }
     }
 
-    /// Read a debug string the process printed (`OUTPUT_DEBUG_STRING_EVENT`).
+    /// The path a load event names. `image_name` is the address of a pointer
+    /// to the name (the loader's `NtTib.ArbitraryUserPointer` as it maps the
+    /// image); either may be null or unreadable, and the name is optional.
+    fn read_image_name(&self, image_name: u64, wide: bool) -> Option<String> {
+        if image_name == 0 {
+            return None;
+        }
+        let mut pointer = [0u8; 8];
+        self.read_virtual(image_name, &mut pointer).ok()?;
+        let address = u64::from_le_bytes(pointer);
+        if address == 0 {
+            return None;
+        }
+        // Read a page at a time to the terminator, so a name ending short of
+        // an unmapped page still reads.
+        let mut bytes = Vec::new();
+        let mut at = address;
+        while bytes.len() < IMAGE_NAME_MAX_BYTES {
+            let len = (PAGE_SIZE - (at as usize & (PAGE_SIZE - 1)))
+                .min(IMAGE_NAME_MAX_BYTES - bytes.len());
+            let start = bytes.len();
+            bytes.resize(start + len, 0);
+            if self.read_virtual(at, &mut bytes[start..]).is_err() {
+                bytes.truncate(start);
+                break;
+            }
+            let chunk = &bytes[start..];
+            let ended = if wide {
+                chunk.as_chunks::<2>().0.contains(&[0, 0])
+            } else {
+                chunk.contains(&0)
+            };
+            if ended {
+                break;
+            }
+            at += len as u64;
+        }
+        let name = if wide {
+            utf16le_nul_terminated(&bytes)
+        } else {
+            c_string_lossy(&bytes)
+        };
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Read a debug string the process printed (`OUTPUT_DEBUG_STRING_EVENT`),
+    /// up to its terminator: its length counts the terminator, and the
+    /// string carries its own line ends.
     fn read_debug_string(&self, address: u64, wide: bool, length: u16) -> Vec<u8> {
         if address == 0 || length == 0 {
             return Vec::new();
@@ -713,10 +800,9 @@ impl DbgsrvBackend {
             return Vec::new();
         }
         if wide {
-            let mut bytes = utf16le_nul_terminated(&buffer).into_bytes();
-            bytes.push(b'\n');
-            return bytes;
+            return utf16le_nul_terminated(&buffer).into_bytes();
         }
+        buffer.truncate(before_nul(&buffer).len());
         buffer
     }
 
@@ -964,10 +1050,6 @@ impl DebugBackend for DbgsrvBackend {
         Ok(Some(self.record_stop(stop)))
     }
 
-    fn stop_kept(&self) -> bool {
-        !self.running && self.stop.is_some()
-    }
-
     fn thread_list(&mut self) -> Result<Vec<String>> {
         Ok(self
             .threads
@@ -1021,16 +1103,36 @@ impl DebugBackend for DbgsrvBackend {
     }
 
     fn prepare_for_exit(&mut self, _leave_running: bool) -> Result<()> {
+        self.leave();
+        Ok(())
+    }
+}
+
+impl DbgsrvBackend {
+    /// Let the process go: restore every breakpoint and watchpoint planted in
+    /// it, continue the event it is held at, and detach so it runs on
+    /// without a debugger; an exited process has its exit continued. Runs
+    /// once, from `prepare_for_exit` or from `Drop`.
+    fn leave(&mut self) {
+        if std::mem::replace(&mut self.left, true) {
+            return;
+        }
+        // An event left pending at detach is handed back to the process as
+        // unhandled (a breakpoint would kill it), so it is continued first,
+        // as dbgeng does.
+        let pending = !self.running && self.stop.is_some();
         self.running = false;
+        self.stop = None;
         if self.process.exit_code().is_some() {
             self.patched.clear();
             self.service_plants.clear();
             self.hardware.clear();
+            if pending {
+                let _ = self.client.server().continue_event(DBG_CONTINUE);
+            }
             self.release_handles();
-            return Ok(());
+            return;
         }
-        // The process outlives this session: restore every breakpoint and
-        // watchpoint we planted, then detach so the process runs on cleanly.
         let process = self.process_handle();
         let machine_type = self.client.info().machine_type;
         for (address, original) in std::mem::take(&mut self.patched) {
@@ -1047,8 +1149,50 @@ impl DebugBackend for DbgsrvBackend {
         for slot in std::mem::take(&mut self.hardware).into_keys() {
             let _ = self.arm_slot_on_all_threads(slot, None);
         }
+        if pending {
+            let _ = self.client.server().continue_event(DBG_CONTINUE);
+        }
         let _ = self.client.server().detach_process(self.pid);
         self.release_handles();
-        Ok(())
+    }
+}
+
+impl Drop for DbgsrvBackend {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
+/// The file name of the program a command line runs, as `CreateProcess`
+/// takes it: a quoted first token may hold spaces, an unquoted one ends at
+/// the first.
+fn program_file_name(command_line: &str) -> Option<String> {
+    let line = command_line.trim_start();
+    let program = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split('"').next()?,
+        None => line.split(char::is_whitespace).next()?,
+    };
+    program
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::program_file_name;
+
+    #[test]
+    fn the_image_hint_is_the_program_token_not_an_argument() {
+        assert_eq!(
+            program_file_name(r#""C:\Program Files\App\app.exe" --log C:\tmp\out.txt"#).as_deref(),
+            Some("app.exe")
+        );
+        assert_eq!(
+            program_file_name(r"C:\Windows\notepad.exe C:\notes\a.txt").as_deref(),
+            Some("notepad.exe")
+        );
+        assert_eq!(program_file_name(r"C:\dir\").as_deref(), None);
     }
 }
