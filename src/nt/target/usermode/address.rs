@@ -9,6 +9,9 @@
 
 use ntoseye_macros::record;
 
+use std::borrow::Cow;
+
+use crate::backend::userlive::backend_thread_id;
 use crate::base::error::{Error, Result};
 
 use crate::base::types::VirtAddr;
@@ -307,8 +310,22 @@ pub fn attribute_regions(
     regions
         .iter()
         .map(|region| {
-            let (usage, detail) =
-                region_usage(region, sources, &stack_allocations, &heap_allocations);
+            let (usage, detail) = region_usage(
+                region,
+                sources,
+                |allocation| {
+                    stack_allocations
+                        .iter()
+                        .find(|(base, _)| *base == allocation)
+                        .map(|(_, thread)| (*thread).to_string())
+                },
+                |allocation| {
+                    heap_allocations
+                        .iter()
+                        .find(|(base, _, _)| *base == allocation)
+                        .map(|(_, index, handle)| (*index, *handle))
+                },
+            );
             UserRegion {
                 region: *region,
                 usage,
@@ -323,11 +340,15 @@ pub fn attribute_regions(
         .collect()
 }
 
+/// Attribute `region` to its use. `stack_of` names the thread whose stack is
+/// the allocation at a base, and `heap_of` the heap (index and handle) one of
+/// whose ranges starts in it; each is asked only when nothing cheaper
+/// explains the region.
 fn region_usage(
     region: &MemoryRegion,
     sources: &UsageSources,
-    stack_allocations: &[(u64, &str)],
-    heap_allocations: &[(u64, usize, u64)],
+    stack_of: impl FnOnce(u64) -> Option<String>,
+    heap_of: impl FnOnce(u64) -> Option<(usize, u64)>,
 ) -> (RegionUsage, Option<String>) {
     if region.state == MEM_FREE {
         return (RegionUsage::Free, None);
@@ -358,11 +379,8 @@ fn region_usage(
     if !tebs.is_empty() {
         return (RegionUsage::Teb, Some(tebs.join(", ")));
     }
-    if let Some((_, thread)) = stack_allocations
-        .iter()
-        .find(|(allocation, _)| *allocation == region.allocation_base)
-    {
-        return (RegionUsage::Stack, Some((*thread).to_string()));
+    if let Some(thread) = stack_of(region.allocation_base) {
+        return (RegionUsage::Stack, Some(thread));
     }
     if let Some(index) = sources
         .heaps
@@ -372,11 +390,8 @@ fn region_usage(
         let handle = sources.heaps[index].handle;
         return (RegionUsage::Heap, Some(heap_label(index, handle)));
     }
-    if let Some((_, index, heap)) = heap_allocations
-        .iter()
-        .find(|(allocation, _, _)| *allocation == region.allocation_base)
-    {
-        return (RegionUsage::Heap, Some(heap_label(*index, *heap)));
+    if let Some((index, heap)) = heap_of(region.allocation_base) {
+        return (RegionUsage::Heap, Some(heap_label(index, heap)));
     }
     (RegionUsage::Unknown, None)
 }
@@ -514,10 +529,7 @@ impl Target {
                 .enumerate()
                 .map(|(index, thread)| UsageThread {
                     teb: thread.teb.unwrap_or(0),
-                    label: format!(
-                        "~{index}; {}",
-                        Self::user_live_backend_thread_id(thread.tid)
-                    ),
+                    label: format!("~{index}; {}", backend_thread_id(thread.tid)),
                     captured: None,
                 })
                 .collect(),
@@ -597,13 +609,12 @@ impl Target {
         let selected = self.user_teb().ok();
         let captured = self
             .user_dump_info()
-            .map(|info| info.threads.clone())
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(|info| &info.threads);
         selected
             .into_iter()
             .chain(
                 captured
-                    .iter()
                     .filter(|thread| thread.teb != 0)
                     .map(|thread| VirtAddr(thread.teb)),
             )
@@ -615,26 +626,30 @@ impl Target {
     /// use: a minidump's memory-info list, or a live process's `VirtualQuery`
     /// answers. Fails, naming the missing stream, when a dump has none.
     pub fn user_address_map(&self) -> Result<UserAddressMap> {
-        let (regions, ranges) = if self.phys.is_user_live() {
-            let regions = self.live_memory_regions()?;
-            let ranges: Vec<MemoryRange> = regions
-                .iter()
-                .map(|region| MemoryRange {
-                    start: region.base,
-                    length: region.size,
-                    offset: 0,
-                })
-                .collect();
-            (regions, ranges)
-        } else {
-            let dump = self.user_dump().ok_or_else(not_a_user_dump)?;
-            let regions = dump.info().regions.clone().ok_or_else(|| {
-                Error::DebugInfo(
-                    "the minidump records no memory-info list (MemoryInfoListStream)".into(),
-                )
-            })?;
-            (regions, dump.memory_ranges().to_vec())
-        };
+        let (regions, ranges): (Cow<'_, [MemoryRegion]>, Cow<'_, [MemoryRange]>) =
+            if self.phys.is_user_live() {
+                let regions = self.live_memory_regions()?;
+                // Live memory is readable where it is committed: what a dump
+                // reports as captured.
+                let ranges = regions
+                    .iter()
+                    .filter(|region| region.state == MEM_COMMIT)
+                    .map(|region| MemoryRange {
+                        start: region.base,
+                        length: region.size,
+                        offset: 0,
+                    })
+                    .collect::<Vec<_>>();
+                (Cow::Owned(regions), Cow::Owned(ranges))
+            } else {
+                let dump = self.user_dump().ok_or_else(not_a_user_dump)?;
+                let regions = dump.info().regions.as_deref().ok_or_else(|| {
+                    Error::DebugInfo(
+                        "the minidump records no memory-info list (MemoryInfoListStream)".into(),
+                    )
+                })?;
+                (Cow::Borrowed(regions), Cow::Borrowed(dump.memory_ranges()))
+            };
         let sources = self.user_usage_sources()?;
         Ok(UserAddressMap {
             regions: attribute_regions(&regions, &sources, &ranges),
@@ -646,25 +661,24 @@ impl Target {
     /// list, the captured range holding `address`, or every one.
     pub fn user_address_report(&self, address: Option<VirtAddr>) -> Result<UserAddressReport> {
         if self.phys.is_user_live() {
-            let map = self.user_address_map()?;
             return Ok(match address {
                 Some(address) => {
-                    let region = map.region_at(address.0).cloned();
-                    // Live memory is readable where it is committed: what a
-                    // dump would report as captured.
-                    let committed = region
-                        .as_ref()
-                        .is_some_and(|region| region.region.state == MEM_COMMIT);
+                    let region = self.live_user_region(address.0)?;
                     UserAddressReport::Region {
                         address,
+                        address_captured: region
+                            .as_ref()
+                            .is_some_and(|region| region.captured != 0),
                         region,
-                        address_captured: committed,
                     }
                 }
-                None => UserAddressReport::Map {
-                    summary: summarize(&map.regions),
-                    regions: map.regions,
-                },
+                None => {
+                    let map = self.user_address_map()?;
+                    UserAddressReport::Map {
+                        summary: summarize(&map.regions),
+                        regions: map.regions,
+                    }
+                }
             });
         }
         let dump = self.user_dump().ok_or_else(not_a_user_dump)?;
@@ -692,6 +706,60 @@ impl Target {
                 regions: map.regions,
             },
         })
+    }
+
+    /// The live process's region holding `address`, attributed to its use,
+    /// from its own `VirtualQuery` answer rather than a walk of the whole
+    /// address space: a stack or heap allocation is recognized by querying
+    /// the stack tops and heap ranges, and only when nothing cheaper explains
+    /// the region. `None` past the top of user space, which no query answers.
+    fn live_user_region(&self, address: u64) -> Result<Option<UserRegion>> {
+        let Some(Ok(query)) = self.phys.user_live_query(address) else {
+            return Ok(None);
+        };
+        let region = MemoryRegion::from(query);
+        let sources = if region.state == MEM_FREE {
+            UsageSources::default()
+        } else {
+            self.user_usage_sources()?
+        };
+        // The base of the allocation holding `address`, when one does.
+        let allocation_of = |address: u64| match self.phys.user_live_query(address) {
+            Some(Ok(query)) if query.state != MEM_FREE => Some(query.allocation_base),
+            _ => None,
+        };
+        let (usage, detail) = region_usage(
+            &region,
+            &sources,
+            |allocation| {
+                sources
+                    .stacks
+                    .iter()
+                    .find(|stack| {
+                        stack.high.checked_sub(1).and_then(allocation_of) == Some(allocation)
+                    })
+                    .map(|stack| stack.thread.clone())
+            },
+            |allocation| {
+                sources.heaps.iter().enumerate().find_map(|(index, heap)| {
+                    std::iter::once(heap.handle)
+                        .chain(heap.extents.iter().map(|(start, _)| *start))
+                        .any(|start| allocation_of(start) == Some(allocation))
+                        .then_some((index, heap.handle))
+                })
+            },
+        );
+        Ok(Some(UserRegion {
+            usage,
+            detail,
+            // Live memory is readable where it is committed.
+            captured: if region.state == MEM_COMMIT {
+                region.size
+            } else {
+                0
+            },
+            region,
+        }))
     }
 
     /// The memory ranges the dump captured, attributed by what holds their

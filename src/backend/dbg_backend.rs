@@ -524,7 +524,7 @@ pub struct TrapState {
 impl TrapState {
     /// Nothing for [`clear_trap_flag`] to write.
     pub fn is_clean(&self) -> bool {
-        self.eflags & Arch::Amd64.single_step_flag_mask() == 0 && self.dr6 & 0b1111 == 0
+        self.eflags & (1 << 8) == 0 && self.dr6 & 0b1111 == 0
     }
 }
 

@@ -10,20 +10,44 @@
 
 use std::sync::Arc;
 
+use pelite::image::IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR;
+
 use crate::backend::phys::PhysMem;
 use crate::backend::userlive::{
-    LiveProcessState, LiveUserThread, MemoryBasicInformation, backend_thread_id,
+    LiveImage, LiveProcessState, LiveUserThread, MemoryBasicInformation,
 };
 use crate::base::error::{Error, Result};
-use crate::base::memory::{DTB_IDENTITY, MemoryOps, PAGE_SIZE};
+use crate::base::memory::{DTB_IDENTITY, MemoryOps};
 use crate::base::notice::Notice;
 use crate::base::types::VirtAddr;
 use crate::nt::guest::{
     Guest, ModuleInfo, PEB64_LDR_OFFSET, UNKNOWN_MODULE_NAME, walk_loader_list64,
 };
+use crate::nt::pe::read_pe_header_page;
 use crate::nt::symbols::SymbolStore;
 use crate::nt::target::Target;
 use crate::nt::userdump::MemoryRegion;
+
+/// `PEB.ImageBaseAddress` in a 64-bit `_PEB` (stable across Windows builds).
+const PEB64_IMAGE_BASE_OFFSET: u64 = 0x10;
+
+/// The WOW64 layer every WOW64 process's native loader list holds.
+const WOW64_LAYER: &str = "wow64.dll";
+
+fn holds_wow64_layer(modules: &[ModuleInfo]) -> bool {
+    modules
+        .iter()
+        .any(|module| module.name.eq_ignore_ascii_case(WOW64_LAYER))
+}
+
+/// The refusal of a 32-bit process running under WOW64: its registers, PEB,
+/// and modules are not the 64-bit ones a live target reads.
+fn wow64_unsupported() -> Error {
+    Error::UnsupportedArchitecture(
+        "the process is 32-bit (WOW64); x86/WOW64 targets are not supported by ntoseye's current register model"
+            .to_string(),
+    )
+}
 
 /// The live process a user-mode target inspects: shared live metadata updated
 /// by the backend as threads arrive and exit, plus the target's module list
@@ -69,6 +93,12 @@ impl LiveUserProcess {
 
     pub fn threads(&self) -> Vec<LiveUserThread> {
         self.state.with(|info| info.threads.clone())
+    }
+
+    /// The images load events reported and no unload has removed, in load
+    /// order.
+    pub fn images(&self) -> Vec<LiveImage> {
+        self.state.with(|info| info.images.clone())
     }
 
     pub fn thread_count(&self) -> usize {
@@ -120,7 +150,7 @@ impl Target {
     /// Build a target over the live user-mode `process`, whose memory `phys`
     /// serves. No kernel is looked for, and the module list stays empty until
     /// [`Self::refresh_live_user_modules`] reads it from the process's own
-    /// loader lists.
+    /// loader lists. A 32-bit process running under WOW64 is refused.
     pub fn with_live_user_process(phys: Arc<PhysMem>, process: LiveUserProcess) -> Result<Self> {
         if !phys.is_user_live() {
             return Err(Error::DebugInfo(
@@ -130,18 +160,51 @@ impl Target {
         let mut target =
             Self::from_parts(phys, Arc::new(SymbolStore::new()), None, None, Vec::new());
         target.user_live = Some(process);
+        if target.live_process_is_wow64() {
+            return Err(wow64_unsupported());
+        }
         Ok(target)
+    }
+
+    /// Whether the live process runs under WOW64. Its image's headers tell
+    /// first: a native process's image is PE32+, and a PE32 one runs under
+    /// WOW64 unless it is a .NET image, which an AnyCPU build runs native.
+    /// When they cannot tell, the native loader list does: every WOW64
+    /// process loads the WOW64 layer.
+    fn live_process_is_wow64(&self) -> bool {
+        let Some(process) = self.live_user_process() else {
+            return false;
+        };
+        let memory = self.context_memory();
+        let peb = process.peb();
+        let image_base = process.image_base().or_else(|| {
+            memory
+                .read::<u64>(VirtAddr(peb? + PEB64_IMAGE_BASE_OFFSET))
+                .ok()
+        });
+        let headers = image_base.and_then(|base| read_pe_header_page(VirtAddr(base), &memory).ok());
+        let verdict = headers.as_ref().and_then(|headers| {
+            let view = pelite::PeView::from_bytes(&headers[..]).ok()?;
+            match view.optional_header() {
+                pelite::Wrap::T64(_) => Some(false),
+                pelite::Wrap::T32(_) => {
+                    let clr = view
+                        .data_directory()
+                        .get(IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR)
+                        .is_some_and(|directory| directory.VirtualAddress != 0);
+                    (!clr).then_some(true)
+                }
+            }
+        });
+        verdict.unwrap_or_else(|| {
+            peb.and_then(|peb| memory.read::<u64>(VirtAddr(peb + PEB64_LDR_OFFSET)).ok())
+                .is_some_and(|ldr| holds_wow64_layer(&walk_loader_list64(&memory, ldr).0))
+        })
     }
 
     /// The live process this target inspects, `None` for every other target.
     pub fn live_user_process(&self) -> Option<&LiveUserProcess> {
         self.user_live.as_ref()
-    }
-
-    /// The live process, for a caller that changes its module list or
-    /// selection.
-    pub fn live_user_process_mut(&mut self) -> Option<&mut LiveUserProcess> {
-        self.user_live.as_mut()
     }
 
     /// Select the live thread a backend id names; an id no thread has clears
@@ -154,20 +217,11 @@ impl Target {
         process.selected_tid
     }
 
-    /// The backend id of live thread `tid`, as WinDbg names a user-mode
-    /// thread.
-    pub fn user_live_backend_thread_id(tid: u32) -> String {
-        backend_thread_id(tid)
-    }
-
-    /// The live thread selected for inspection.
-    pub fn user_live_thread(&self) -> Option<LiveUserThread> {
-        self.user_live.as_ref()?.thread()
-    }
-
     /// Read the process's loader lists and start loading the symbols of what
-    /// it loaded. A process whose `_PEB` the server did not name keeps the
-    /// module list it has.
+    /// it loaded, with the images load events reported that the loader has
+    /// not linked yet (a load event comes as the image is mapped, before the
+    /// loader lists it). A process with no module to list keeps the module
+    /// list it has, and one the WOW64 layer turns up in is refused.
     ///
     /// Symbol files are fetched in the background (see
     /// [`Guest::load_module_symbols_or_fetch_later`]): attaching must not wait
@@ -183,21 +237,42 @@ impl Target {
             .phys
             .user_live_arch()
             .ok_or_else(|| Error::DebugInfo("the memory source has no architecture".into()))?;
-        // A process stopped at its creation has no loader list to walk: its
-        // image is the one module it has.
-        let mut modules = match process.peb() {
+        let (mut modules, walk_notice) = match process.peb() {
             Some(peb) => {
                 let memory = self.context_memory();
                 let ldr = memory.read::<u64>(VirtAddr(peb + PEB64_LDR_OFFSET))?;
-                walk_loader_list64(&memory, ldr).0
+                let (modules, termination) = walk_loader_list64(&memory, ldr);
+                // A null `Ldr` is a process stopped before its loader ran,
+                // not a broken list.
+                let notice = termination.diagnostic().filter(|_| ldr != 0).map(|why| {
+                    Notice::warning(format!(
+                        "the process's loader list walk ended early ({why}); lm may miss modules"
+                    ))
+                });
+                (modules, notice)
             }
-            None => Vec::new(),
+            None => (Vec::new(), None),
         };
-        if modules.is_empty()
+        if holds_wow64_layer(&modules) {
+            return Err(wow64_unsupported());
+        }
+        // A process stopped at its creation has no loader list yet: its
+        // image is a module all the same.
+        if process
+            .image_base()
+            .is_some_and(|base| !modules.iter().any(|m| m.base_address.0 == base))
             && let Some(image) = self.live_process_image()
         {
-            modules.push(image);
+            modules.insert(0, image);
         }
+        for image in process.images() {
+            if !modules.iter().any(|m| m.base_address.0 == image.base) {
+                let mut module = self.live_image_module(image.base, image.path.as_deref(), None);
+                module.path = image.path;
+                modules.push(module);
+            }
+        }
+        self.notices.extend(walk_notice);
         if modules.is_empty() {
             return Err(Error::MissingPEB);
         }
@@ -229,8 +304,15 @@ impl Target {
     pub fn live_process_image(&self) -> Option<ModuleInfo> {
         let process = self.live_user_process()?;
         let base = process.image_base()?;
+        Some(self.live_image_module(base, None, process.image_hint()))
+    }
+
+    /// The image mapped at `base` as a module, sized by its headers. It is
+    /// named by the file name of `path`, else by its own `CodeView` record,
+    /// else `hint`, else the unknown marker.
+    fn live_image_module(&self, base: u64, path: Option<&str>, hint: Option<String>) -> ModuleInfo {
         let memory = self.context_memory();
-        let probed = crate::nt::pe::read_pe_header_page(VirtAddr(base), &memory)
+        let probed = read_pe_header_page(VirtAddr(base), &memory)
             .ok()
             .and_then(|headers| {
                 let view = pelite::PeView::from_bytes(&headers[..]).ok()?;
@@ -248,10 +330,14 @@ impl Target {
                 Some((name, size))
             });
         let (name, size) = probed.unwrap_or((None, 0));
-        let name = name
-            .or_else(|| process.image_hint())
+        let name = path
+            .and_then(|path| path.rsplit(['\\', '/']).next())
+            .filter(|file| !file.is_empty())
+            .map(str::to_string)
+            .or(name)
+            .or(hint)
             .unwrap_or_else(|| UNKNOWN_MODULE_NAME.to_string());
-        Some(ModuleInfo::new(name, VirtAddr(base), size))
+        ModuleInfo::new(name, VirtAddr(base), size)
     }
 
     /// The module list a live process reports, as `lm` lists it.
@@ -262,35 +348,28 @@ impl Target {
     }
 
     /// The live process's address space, one region per `VirtualQuery`, walked
-    /// from the bottom of user space up.
+    /// from the bottom of user space up. Windows answers a query for every
+    /// user address (an unallocated one as `MEM_FREE`), so the first that
+    /// fails is past the top of user space and ends the walk.
     pub fn live_memory_regions(&self) -> Result<Vec<MemoryRegion>> {
         /// How many regions one walk may list: a process mapping every
         /// reservation separately still fits.
         const MAX_REGIONS: usize = 65_536;
-        /// How many times an unqueryable page is stepped over before the walk
-        /// gives up.
-        const MAX_SKIPS: usize = 4_096;
 
         let arch = self
             .phys
             .user_live_arch()
             .ok_or_else(|| Error::DebugInfo("this target is not a live process".into()))?;
+        let (user_end, _) = arch.paging().canonical_halves();
         let mut regions = Vec::new();
         let mut address = 0u64;
-        let mut skips = 0;
-        while !arch.paging().is_kernel_address(VirtAddr(address)) {
+        while address < user_end && regions.len() < MAX_REGIONS {
             let query = match self.phys.user_live_query(address) {
                 Some(Ok(query)) => query,
-                // Step over an unqueryable page rather than ending the listing
-                // of everything above it.
-                Some(Err(_)) | None => {
-                    skips += 1;
-                    if skips > MAX_SKIPS {
-                        break;
-                    }
-                    address = address.saturating_add(PAGE_SIZE as u64);
-                    continue;
-                }
+                // Not even the bottom of user space answers: the process
+                // cannot be queried at all.
+                Some(Err(error)) if regions.is_empty() => return Err(error),
+                Some(Err(_)) | None => break,
             };
             let region = MemoryRegion::from(query);
             if region.size == 0 {
@@ -303,9 +382,6 @@ impl Target {
                 break;
             }
             address = next;
-            if regions.len() >= MAX_REGIONS {
-                break;
-            }
         }
         Ok(regions)
     }
@@ -315,6 +391,7 @@ impl Target {
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::arch::Arch;
@@ -323,10 +400,17 @@ mod tests {
 
     /// A process address space as a sparse map of bytes: reads inside a
     /// mapped page succeed, anything else faults like an unmapped address.
+    /// `VirtualQuery` answers one 64 KiB region at a time up to
+    /// [`QUERY_TOP`] and fails above it, as Windows does past the top of user
+    /// space; `queries` counts the questions asked.
     #[derive(Default)]
     struct FakeMemory {
         bytes: std::sync::Mutex<BTreeMap<u64, u8>>,
+        queries: AtomicUsize,
     }
+
+    const QUERY_TOP: u64 = 0x10_0000;
+    const QUERY_REGION: u64 = 0x1_0000;
 
     impl FakeMemory {
         fn put(&self, address: u64, bytes: &[u8]) {
@@ -376,13 +460,17 @@ mod tests {
         }
 
         fn query(&self, address: u64) -> Result<MemoryBasicInformation> {
+            self.queries.fetch_add(1, Ordering::Relaxed);
+            if address >= QUERY_TOP {
+                return Err(Error::BadVirtualAddress(VirtAddr(address)));
+            }
             Ok(MemoryBasicInformation {
-                base_address: address & !0xfff,
-                allocation_base: address & !0xffff,
+                base_address: address & !(QUERY_REGION - 1),
+                allocation_base: address & !(QUERY_REGION - 1),
                 allocation_protect: 0x04,
                 partition_id: 0,
                 reserved0: [0; 2],
-                region_size: PAGE_SIZE as u64,
+                region_size: QUERY_REGION,
                 state: 0x1000,
                 protect: 0x04,
                 kind: 0x2_0000,
@@ -449,6 +537,7 @@ mod tests {
                 start_address: Some(BOOT_BASE + 0x1000),
                 name: None,
             }],
+            images: Vec::new(),
         });
         let process = LiveUserProcess::new(state, Some(0x5678));
         let target = Target::with_live_user_process(phys, process).expect("a live target");
@@ -471,7 +560,8 @@ mod tests {
         );
         assert_eq!(
             target
-                .user_live_thread()
+                .live_user_process()
+                .and_then(LiveUserProcess::thread)
                 .and_then(|thread| thread.start_address),
             Some(BOOT_BASE + 0x1000)
         );
@@ -524,7 +614,12 @@ mod tests {
         let (_memory, mut target) = process();
         assert_eq!(target.select_live_user_thread("5678"), Some(0x5678));
         assert_eq!(target.select_live_user_thread("99"), None);
-        assert!(target.user_live_thread().is_none());
+        assert!(
+            target
+                .live_user_process()
+                .and_then(LiveUserProcess::thread)
+                .is_none()
+        );
     }
 
     /// A process stopped at its creation has no loader list yet: its image is
@@ -550,12 +645,22 @@ mod tests {
     }
 
     #[test]
-    fn a_virtual_query_walks_the_process_regions() {
-        let (_memory, target) = process();
+    fn a_virtual_query_walk_ends_at_the_first_query_past_user_space() {
+        let (memory, target) = process();
+        memory.queries.store(0, Ordering::Relaxed);
         let regions = target.live_memory_regions().expect("regions");
-        assert!(!regions.is_empty());
-        assert_eq!(regions[0].base, 0);
-        assert_eq!(regions[0].state, 0x1000);
-        assert!(regions.iter().all(|region| region.size == PAGE_SIZE as u64));
+        assert_eq!(
+            regions
+                .iter()
+                .map(|region| (region.base, region.size))
+                .collect::<Vec<_>>(),
+            (0..QUERY_TOP)
+                .step_by(QUERY_REGION as usize)
+                .map(|base| (base, QUERY_REGION))
+                .collect::<Vec<_>>()
+        );
+        // One query per region and the one that failed: nothing above the
+        // top of user space is stepped through page by page.
+        assert_eq!(memory.queries.load(Ordering::Relaxed), regions.len() + 1);
     }
 }
