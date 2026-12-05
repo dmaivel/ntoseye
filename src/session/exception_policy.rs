@@ -93,6 +93,11 @@ pub struct ExceptionPolicy {
     pub command: Option<String>,
     #[record(skip)]
     pub final_action: Option<ExceptionPolicyFinalAction>,
+    /// How the exception continues when the mode passes it, or a plain `g`
+    /// on a live process resumes from it: WinDbg's handling status, which
+    /// `sx*` leaves as it was.
+    #[record(skip)]
+    pub handling: ContinueDisposition,
 }
 
 #[record]
@@ -166,6 +171,10 @@ pub struct EventPolicies {
     pub exceptions: Vec<ExceptionPolicy>,
     /// In the order they were set.
     pub module_events: Vec<ModuleEventPolicy>,
+    /// The mode of every exception with no policy of its own (WinDbg's `*`
+    /// row): `None` when each one breaks at its first chance.
+    #[record(skip)]
+    pub other: Option<ExceptionPolicyMode>,
 }
 
 impl ModuleEventPolicy {
@@ -198,8 +207,23 @@ pub enum EventFilter {
     Module(ModuleEvent, Option<String>),
 }
 
+/// The defaults an exception policy table starts from, and `sxr` returns to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExceptionDefaults {
+    /// Every exception breaks at its first chance: a kernel's exceptions are
+    /// few and each one matters, and a dump runs none.
+    #[default]
+    BreakAll,
+    /// cdb's for a live user-mode process: [`USER_DEFAULTS`] as cdb sets
+    /// them, and every other exception at its second chance, so the C++
+    /// throws, CLR notifications and handled faults of a running program do
+    /// not stop it.
+    UserLive,
+}
+
 #[derive(Default)]
 pub struct ExceptionPolicyTable {
+    defaults: ExceptionDefaults,
     policies: BTreeMap<u32, ExceptionPolicy>,
     /// In the order they were set; the latest setting for an event and
     /// module replaces the earlier one.
@@ -207,6 +231,51 @@ pub struct ExceptionPolicyTable {
 }
 
 impl ExceptionPolicyTable {
+    /// A table holding `defaults`.
+    pub fn new(defaults: ExceptionDefaults) -> Self {
+        let mut table = Self {
+            defaults,
+            ..Self::default()
+        };
+        table.seed_defaults();
+        table
+    }
+
+    fn seed_defaults(&mut self) {
+        if self.defaults != ExceptionDefaults::UserLive {
+            return;
+        }
+        for &(code, mode, handling) in USER_DEFAULTS {
+            self.policies.insert(
+                code,
+                ExceptionPolicy {
+                    code,
+                    mode,
+                    command: None,
+                    final_action: None,
+                    handling,
+                },
+            );
+        }
+    }
+
+    /// The mode of an exception with no policy of its own (`sx`'s `*`):
+    /// `None` when it surfaces at its first chance.
+    pub fn other_mode(&self) -> Option<ExceptionPolicyMode> {
+        match self.defaults {
+            ExceptionDefaults::BreakAll => None,
+            ExceptionDefaults::UserLive => Some(ExceptionPolicyMode::SecondChance),
+        }
+    }
+
+    /// How `code` continues when its policy passes it, or a plain `g` on a
+    /// live process resumes from it.
+    pub fn handling_for(&self, code: u32) -> ContinueDisposition {
+        self.policies
+            .get(&code)
+            .map_or(ContinueDisposition::NotHandled, |policy| policy.handling)
+    }
+
     pub fn set(&mut self, code: u32, mode: ExceptionPolicyMode) {
         self.set_with_options(code, mode, None, None);
     }
@@ -218,6 +287,7 @@ impl ExceptionPolicyTable {
         command: Option<String>,
         final_action: Option<ExceptionPolicyFinalAction>,
     ) {
+        let handling = self.handling_for(code);
         self.policies.insert(
             code,
             ExceptionPolicy {
@@ -225,13 +295,21 @@ impl ExceptionPolicyTable {
                 mode,
                 command,
                 final_action,
+                handling,
             },
         );
     }
 
+    /// Return to the defaults the table started from, and clear the module
+    /// load and unload filters (`sxr`).
     pub fn reset(&mut self) {
         self.policies.clear();
         self.module_events.clear();
+        self.seed_defaults();
+    }
+
+    pub fn defaults(&self) -> ExceptionDefaults {
+        self.defaults
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &ExceptionPolicy> + '_ {
@@ -321,11 +399,20 @@ impl ExceptionPolicyTable {
         let Some(code) = event.exception_code else {
             return surface_without_command();
         };
-        let Some(policy) = self.policies.get(&code) else {
-            return surface_without_command();
+        let (mode, handling, command, final_action) = match self.policies.get(&code) {
+            Some(policy) => (
+                policy.mode,
+                policy.handling,
+                policy.command.as_ref(),
+                policy.final_action,
+            ),
+            None => match self.other_mode() {
+                Some(mode) => (mode, ContinueDisposition::NotHandled, None, None),
+                None => return surface_without_command(),
+            },
         };
 
-        let default_action = match (policy.mode, event.first_chance) {
+        let default_action = match (mode, event.first_chance) {
             (ExceptionPolicyMode::Break, _)
             | (ExceptionPolicyMode::SecondChance, Some(false))
             | (ExceptionPolicyMode::SecondChance, None)
@@ -335,17 +422,17 @@ impl ExceptionPolicyTable {
             (ExceptionPolicyMode::SecondChance, Some(true))
             | (ExceptionPolicyMode::Notify, Some(_))
             | (ExceptionPolicyMode::Ignore, Some(_)) => {
-                ExceptionPolicyFinalAction::Continue(ContinueDisposition::NotHandled)
+                ExceptionPolicyFinalAction::Continue(handling)
             }
         };
-        match policy.final_action.unwrap_or(default_action) {
+        match final_action.unwrap_or(default_action) {
             ExceptionPolicyFinalAction::Break => ExceptionPolicyAction::Surface {
-                command: policy.command.clone(),
+                command: command.cloned(),
             },
             ExceptionPolicyFinalAction::Continue(disposition) => ExceptionPolicyAction::Continue {
-                notify: policy.mode == ExceptionPolicyMode::Notify,
+                notify: mode == ExceptionPolicyMode::Notify,
                 disposition,
-                command: policy.command.clone(),
+                command: command.cloned(),
             },
         }
     }
@@ -442,6 +529,11 @@ const EXCEPTION_ALIASES: &[(&str, u32)] = &[
     ("sov", 0xc000_00fd),
     ("wkd", 0x8000_0007), // STATUS_WAKE_SYSTEM_DEBUGGER
     ("aph", 0xcfff_ffff), // STATUS_APPLICATION_HANG
+    ("svh", 0xefff_ffff), // service hang
+    ("vs", 0xc000_0421),  // STATUS_VERIFIER_STOP
+    ("3c", 0xc000_0037),  // STATUS_PORT_DISCONNECTED
+    ("rto", 0x4008_0201), // a Windows Runtime originate error
+    ("rtt", 0x4008_0202), // a Windows Runtime transform error
     ("ch", 0xc000_0008),  // STATUS_INVALID_HANDLE
     ("hc", 0xc000_0008),
     ("dbce", 0x4001_0009), // DBG_COMMAND_EXCEPTION
@@ -457,8 +549,50 @@ const EXCEPTION_ALIASES: &[(&str, u32)] = &[
     ("cce", 0x4001_0005),
     ("cc", 0x4001_0005),
     ("clr", 0xe043_4352),  // the CLR's managed exception
-    ("clrn", 0x0424_2420), // the CLR's debugger notification
+    ("clrn", 0xe044_4143), // the CLR's debugger notification
 ];
+
+/// cdb's exception defaults for a live user-mode process, as its `sx` lists
+/// them: each exception's break status, and its handling status, the status
+/// it continues with. An exception not listed breaks at its second chance
+/// and continues not handled.
+const USER_DEFAULTS: &[(u32, ExceptionPolicyMode, ContinueDisposition)] = {
+    use ContinueDisposition::{Handled, NotHandled};
+    use ExceptionPolicyMode::{Break, Ignore, SecondChance};
+    &[
+        (0xc000_0005, Break, NotHandled),        // av
+        (0xc000_0420, Break, NotHandled),        // asrt
+        (0xcfff_ffff, Break, NotHandled),        // aph
+        (STATUS_BREAKPOINT, Break, Handled),     // bpe, bpec
+        (0xe06d_7363, SecondChance, NotHandled), // eh
+        (0xe043_4352, SecondChance, NotHandled), // clr
+        (0xe044_4143, SecondChance, Handled),    // clrn
+        (0x4001_0005, Break, Handled),           // cce, cc (Ctrl+C)
+        (0x4001_0008, Break, Handled),           // cce, cc (Ctrl+Break)
+        (0x8000_0002, Break, NotHandled),        // dm
+        (0x4001_0009, Ignore, Handled),          // dbce
+        (0x8000_0001, Break, NotHandled),        // gp
+        (0xc000_001d, SecondChance, NotHandled), // ii
+        (0xc000_0006, Break, NotHandled),        // ip
+        (0xc000_0094, Break, NotHandled),        // dz
+        (0xc000_0095, Break, NotHandled),        // iov
+        (0xc000_0008, Break, NotHandled),        // ch, hc
+        (0xc000_001e, Break, NotHandled),        // lsq
+        (0xc000_001c, Break, NotHandled),        // isc
+        (0xc000_0037, SecondChance, NotHandled), // 3c
+        (0xefff_ffff, Break, NotHandled),        // svh
+        (STATUS_SINGLE_STEP, Break, Handled),    // sse, ssec
+        (0xc000_0409, Break, NotHandled),        // sbo
+        (0xc000_00fd, Break, NotHandled),        // sov
+        (0xc000_0421, Break, NotHandled),        // vs
+        (0x406d_1388, Ignore, Handled),          // vcpp
+        (0x8000_0007, Break, NotHandled),        // wkd
+        (0x4008_0201, SecondChance, NotHandled), // rto
+        (0x4008_0202, SecondChance, NotHandled), // rtt
+        (0x4000_001f, Break, Handled),           // wob
+        (0x4000_001e, Break, Handled),           // wos
+    ]
+};
 
 #[cfg(test)]
 mod tests {
@@ -522,6 +656,97 @@ mod tests {
             policies.action_for(&event(0xc000_0005, None)),
             ExceptionPolicyAction::Surface { command: None }
         );
+    }
+
+    fn pass(disposition: ContinueDisposition) -> ExceptionPolicyAction {
+        ExceptionPolicyAction::Continue {
+            notify: false,
+            disposition,
+            command: None,
+        }
+    }
+
+    const SURFACE: ExceptionPolicyAction = ExceptionPolicyAction::Surface { command: None };
+    const UNKNOWN: u32 = 0x0424_2420;
+    const AV: u32 = 0xc000_0005;
+    const CLRN: u32 = 0xe044_4143;
+
+    #[test]
+    fn a_live_process_passes_unknown_exceptions_to_their_second_chance() {
+        let policies = ExceptionPolicyTable::new(ExceptionDefaults::UserLive);
+        assert_eq!(
+            policies.action_for(&event(UNKNOWN, Some(true))),
+            pass(ContinueDisposition::NotHandled)
+        );
+        assert_eq!(policies.action_for(&event(UNKNOWN, Some(false))), SURFACE);
+        // cdb's listed break exceptions still stop at their first chance.
+        assert_eq!(policies.action_for(&event(AV, Some(true))), SURFACE);
+        assert_eq!(policies.handling_for(AV), ContinueDisposition::NotHandled);
+    }
+
+    #[test]
+    fn a_live_process_continues_debugger_notifications_handled() {
+        let policies = ExceptionPolicyTable::new(ExceptionDefaults::UserLive);
+        assert_eq!(
+            policies.action_for(&event(CLRN, Some(true))),
+            pass(ContinueDisposition::Handled)
+        );
+        assert_eq!(policies.action_for(&event(CLRN, Some(false))), SURFACE);
+        for code in [
+            parse_exception_code("vcpp").unwrap(),
+            parse_exception_code("dbce").unwrap(),
+        ] {
+            assert_eq!(
+                policies.action_for(&event(code, Some(true))),
+                pass(ContinueDisposition::Handled)
+            );
+        }
+        assert_eq!(
+            policies.action_for(&event(parse_exception_code("eh").unwrap(), Some(true))),
+            pass(ContinueDisposition::NotHandled)
+        );
+    }
+
+    #[test]
+    fn sx_overrides_a_default_and_sxr_restores_it() {
+        let mut policies = ExceptionPolicyTable::new(ExceptionDefaults::UserLive);
+        policies.set(CLRN, ExceptionPolicyMode::Break);
+        assert_eq!(policies.action_for(&event(CLRN, Some(true))), SURFACE);
+        // The break status changes; the handling status stays cdb's.
+        assert_eq!(policies.handling_for(CLRN), ContinueDisposition::Handled);
+        policies.set(AV, ExceptionPolicyMode::SecondChance);
+        policies.set(UNKNOWN, ExceptionPolicyMode::Break);
+        assert_eq!(
+            policies.action_for(&event(AV, Some(true))),
+            pass(ContinueDisposition::NotHandled)
+        );
+        assert_eq!(policies.action_for(&event(UNKNOWN, Some(true))), SURFACE);
+
+        policies.reset();
+        assert_eq!(
+            policies.action_for(&event(CLRN, Some(true))),
+            pass(ContinueDisposition::Handled)
+        );
+        assert_eq!(policies.action_for(&event(AV, Some(true))), SURFACE);
+        assert_eq!(
+            policies.action_for(&event(UNKNOWN, Some(true))),
+            pass(ContinueDisposition::NotHandled)
+        );
+    }
+
+    #[test]
+    fn a_kernel_table_breaks_on_every_first_chance() {
+        let mut policies = ExceptionPolicyTable::new(ExceptionDefaults::BreakAll);
+        for code in [UNKNOWN, CLRN, AV] {
+            assert_eq!(policies.action_for(&event(code, Some(true))), SURFACE);
+        }
+        policies.set(CLRN, ExceptionPolicyMode::Ignore);
+        assert_eq!(
+            policies.action_for(&event(CLRN, Some(true))),
+            pass(ContinueDisposition::NotHandled)
+        );
+        policies.reset();
+        assert_eq!(policies.action_for(&event(CLRN, Some(true))), SURFACE);
     }
 
     #[test]

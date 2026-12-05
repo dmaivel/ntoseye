@@ -382,10 +382,15 @@ fn help(state: &mut ReplState<'_>, command: Option<String>) -> Result<()> {
     }
     print_help_listing(&listing);
     if !hidden.is_empty() {
+        let target = if state.ctx.target.phys.is_user_live() {
+            "a live user-mode process"
+        } else {
+            "a user-mode minidump"
+        };
         outln!(
             "{}",
             ui::muted(&format!(
-                "{} commands that need a kernel target are not listed: this is a user-mode minidump",
+                "{} commands that need a kernel target are not listed: this is {target}",
                 hidden.len()
             ))
         );

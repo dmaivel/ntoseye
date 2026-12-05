@@ -1124,13 +1124,17 @@ impl ReplState<'_> {
     /// Whether something the user set will stop the target: an enabled
     /// breakpoint, or a module load or unload filter that breaks (`sxe ld`,
     /// `sxe ud:<module>`). What stops it unasked, a bugcheck or a
-    /// `DbgBreakPoint` over KD, does not count.
+    /// `DbgBreakPoint` over KD, does not count. A live user-mode process
+    /// always has something: its exit, and every exception's second chance
+    /// (`sx`), stop it.
     fn stop_is_set(&self) -> bool {
-        self.ctx
-            .breakpoints
-            .list()
-            .iter()
-            .any(|breakpoint| breakpoint.enabled)
+        self.ctx.target.phys.is_user_live()
+            || self
+                .ctx
+                .breakpoints
+                .list()
+                .iter()
+                .any(|breakpoint| breakpoint.enabled)
             || self
                 .ctx
                 .exception_policies

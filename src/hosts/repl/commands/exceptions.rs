@@ -311,8 +311,9 @@ impl Render for EventPolicy {
                     .final_action
                     .map(|action| format!(", final {}", action.label()))
                     .unwrap_or_default();
+                let handling = handling_label(policy.handling);
                 outln!(
-                    "{} {:#010x}{alias}: {}{final_label}",
+                    "{} {:#010x}{alias}: {}{handling}{final_label}",
                     policy.mode.command(),
                     policy.code,
                     policy.mode.label()
@@ -410,7 +411,18 @@ fn set_ignore(
     )
 }
 
-/// List the configured exception policies and module load and unload filters.
+/// What a policy row adds for its handling status: nothing for `not
+/// handled`, which every exception has unless its defaults say otherwise.
+fn handling_label(handling: ContinueDisposition) -> &'static str {
+    match handling {
+        ContinueDisposition::Handled => ", handled",
+        ContinueDisposition::NotHandled => "",
+    }
+}
+
+/// List the exception policies and module load and unload filters. On a
+/// live user-mode process these start as cdb's defaults, and the `*` row
+/// is every other exception's.
 #[command(
     names = ["sx", "sxl"],
     category = "breakpoints and events",
@@ -422,12 +434,13 @@ fn event_policies(session: &Session) -> Result<EventPolicies> {
     Ok(EventPolicies {
         exceptions: policies.entries().cloned().collect(),
         module_events: policies.module_event_entries().cloned().collect(),
+        other: policies.other_mode(),
     })
 }
 
 impl Render for EventPolicies {
     fn render(&self, _: &mut ReplState<'_>, (): ()) {
-        if self.exceptions.is_empty() && self.module_events.is_empty() {
+        if self.exceptions.is_empty() && self.module_events.is_empty() && self.other.is_none() {
             outln!(
                 "{}",
                 ui::muted("no exception policies configured; ordinary exceptions break by default")
@@ -449,7 +462,7 @@ impl Render for EventPolicies {
                     policy.mode.command()
                 );
             }
-            if self.exceptions.is_empty() {
+            if self.exceptions.is_empty() && self.other.is_none() {
                 return;
             }
             outln!();
@@ -469,20 +482,31 @@ impl Render for EventPolicies {
                 .as_deref()
                 .map(|command| format!("  -c {command:?}"))
                 .unwrap_or_default();
+            let handling = handling_label(policy.handling).trim_start_matches(',');
             outln!(
-                "  {:#010x}{alias}  {:<13} ({}){final_action}{command}",
+                "  {:#010x}{alias}  {:<13} ({}){handling}{final_action}{command}",
                 policy.code,
                 policy.mode.label(),
                 policy.mode.command()
             );
         }
+        if let Some(mode) = self.other {
+            outln!(
+                "  {:<15}  {:<13} ({})  other exceptions",
+                "*",
+                mode.label(),
+                mode.command()
+            );
+        }
     }
 }
 
-/// The exception policies were reset (`sxr`).
-pub struct PoliciesReset;
+/// The exception policies were reset (`sxr`) to `defaults`.
+pub struct PoliciesReset {
+    defaults: ExceptionDefaults,
+}
 
-/// Reset exception policies to the default break behavior, and clear module load and unload filters.
+/// Reset exception policies to the target's defaults, and clear module load and unload filters.
 #[command(
     names = ["sxr"],
     category = "breakpoints and events",
@@ -491,12 +515,15 @@ pub struct PoliciesReset;
 )]
 fn reset_event_policies(session: &mut Session) -> Result<PoliciesReset> {
     reset(session)?;
-    Ok(PoliciesReset)
+    Ok(PoliciesReset {
+        defaults: session.exception_policies.defaults(),
+    })
 }
 
-/// Remove all configured policies and module load and unload filters, so
-/// ordinary exceptions break by default and module loads and unloads do not
-/// stop (`sxr`).
+/// Return the exception policies to the target's defaults and remove the
+/// module load and unload filters, so module loads and unloads do not stop
+/// (`sxr`). Ordinary exceptions then break at their first chance, or on a
+/// live user-mode process follow cdb's defaults.
 #[command(form_of = reset_event_policies, python = Exceptions)]
 fn reset(session: &mut Session) -> Result<()> {
     session.exception_policies.reset();
@@ -505,9 +532,11 @@ fn reset(session: &mut Session) -> Result<()> {
 
 impl Render for PoliciesReset {
     fn render(&self, _: &mut ReplState<'_>, (): ()) {
-        outln!(
-            "exception policies reset; ordinary exceptions break by default and module loads and unloads do not stop"
-        );
+        let exceptions = match self.defaults {
+            ExceptionDefaults::BreakAll => "ordinary exceptions break by default",
+            ExceptionDefaults::UserLive => "exceptions follow cdb's defaults (see sx)",
+        };
+        outln!("exception policies reset; {exceptions} and module loads and unloads do not stop");
     }
 }
 
@@ -592,6 +621,9 @@ impl Render for LastEventReport {
         match stop.exception_address.or(stop.program_counter) {
             Some(address) => outln!("  address      {}", ui::addr(address)),
             None => outln!("  address      -"),
+        }
+        if let Some(thread) = &stop.thread_id {
+            outln!("  thread       {thread}");
         }
         let disposition = last
             .disposition

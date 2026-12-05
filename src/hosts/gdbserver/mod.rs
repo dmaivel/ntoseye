@@ -80,11 +80,16 @@ pub fn run(spec: TargetSpec, listen: &str) -> Result<()> {
     let mut session = open_session(&spec, &mut |line| eprintln!("{line}"))?;
     // IDA opens the kernel's file over the connection on every attach and
     // waits one second for the answer, so have it cached before a client
-    // asks: a download inside that request would time the client out.
-    match session.target.module_image_or_fetch_later("nt") {
-        Ok(Some(_)) => {}
-        Ok(None) => eprintln!("ntoseye-gdbserver: fetching the kernel image in the background"),
-        Err(error) => eprintln!("ntoseye-gdbserver: kernel image unavailable: {error}"),
+    // asks: a download inside that request would time the client out. A
+    // user-mode target has no kernel to fetch.
+    if !session.target.is_user_target() {
+        match session.target.module_image_or_fetch_later("nt") {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                eprintln!("ntoseye-gdbserver: fetching the kernel image in the background")
+            }
+            Err(error) => eprintln!("ntoseye-gdbserver: kernel image unavailable: {error}"),
+        }
     }
     // The session's own interrupt request: a single step waits on that
     // request alone, so a termination signal must raise it to end a step
@@ -318,9 +323,16 @@ impl<'a> Server<'a> {
     }
 
     /// Let a halted guest run, unless the server is shutting down (whose
-    /// cleanup resumes it).
+    /// cleanup resumes it) or the process has exited.
     fn resume_guest(&mut self) {
-        if self.terminating() || self.session.backend.is_running() {
+        if self.terminating()
+            || self.session.backend.is_running()
+            || self
+                .session
+                .last_event
+                .as_ref()
+                .is_some_and(|last| last.stop.process_exit.is_some())
+        {
             return;
         }
         // Not `Session::run`: the driver resumes to reach and report the

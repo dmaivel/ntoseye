@@ -217,6 +217,14 @@ A user-mode minidump never runs and is read-only, so continue and the step reque
 
 A kernel crash dump is a static snapshot too, and the adapter treats it the same way: run control fails before it starts, every breakpoint type, exception filters included, stays unverified without changing the {command}`sx` settings, and the same capabilities are withdrawn.
 
+### Live user-mode processes
+
+With `backend: dbgsrv`, the session debugs one process behind a [process server](../setup/backends.md#debugging-a-user-mode-process-over-a-process-server). The DAP threads are the process's threads, with their thread IDs as DAP thread IDs, and each is named by its thread ID in hexadecimal and its symbol (`4b8 ntdll!NtDelayExecution+0x14`). Threads that started while the process ran are announced with `thread` events at the next stop.
+
+After `configurationDone`, an attach stops with the reason `entry` on the break-in thread, at `ntdll!DbgBreakPoint`. A process that `create` starts stops with the reason `entry` at its creation, before the loader maps its DLLs, so a function breakpoint on a DLL that is not loaded yet stays unverified until the DLL loads. The first continue stops at the loader's initial breakpoint (`ntdll!LdrpDoDebuggerBreak`), reported as a `STATUS_BREAKPOINT` exception, as in WinDbg, and the next one runs to your breakpoints. Pause stops the process the way WinDbg does, with a break-in thread, so the stop is on that thread.
+
+When the process ends, the adapter sends `exited` with the exit code, then `terminated`. Disconnect and terminate detach and leave the process running, including one that `create` started; `terminateDebuggee` is not supported. If the connection to the process server drops, the requests that need the target fail with the transport error, and the server ends a process that `create` started.
+
 ### Locals, registers, and watches
 
 When the compiler inlines a call, ntoseye shows it as a frame named `[Inline Frame] module!function`, as Visual Studio does. That frame is at the source line of the inlined function, and the frame that contains the inlined call is at the line of the call.
@@ -254,7 +262,7 @@ Function breakpoints use `bu <symbol>` but skip the prologue, so the parameters 
 
 Instruction breakpoints, which you set from the disassembly view, use `bp <address>`.
 
-Data breakpoints use {command}`ba` on variable storage, including fields and array elements. Locals held in registers and bitfields have no separate address that ntoseye can watch. The `kd`, `kdnet`, and `gdb` backends support data breakpoints.
+Data breakpoints use {command}`ba` on variable storage, including fields and array elements. Locals held in registers and bitfields have no separate address that ntoseye can watch. The `kd`, `kdnet`, `gdb`, and `dbgsrv` backends support data breakpoints.
 
 No DAP breakpoint type names a hypercall's caller, so set a [hypercall breakpoint](../using/breakpoints.md#hypercall-breakpoints) with {command}`!hvbp` in the Debug Console. The client's continue honors its filter, and its hit is reported as a breakpoint stop.
 
@@ -295,6 +303,8 @@ ntoseye decodes arrays one window at a time, up to 1024 elements for each reques
 The Debug Console uses the same remote dispatch context as MCP and does not accept commands that resume the target, such as {command}`g`, {command}`p`, {command}`gu`, {command}`wt`, and {command}`.reboot`. To step and continue, use the editor's controls.
 
 Breakpoint actions still run. For example, a breakpoint created with `bp nt!NtCreateFile do "k; gc"` runs its action at each hit and prints the output in the console, and because the action ends in `gc`, the target continues.
+
+On a live user-mode process, continue from an exception stop works as a plain {command}`g` does there: the exception goes on with its handling status in {command}`sx`, as in cdb. A fault such as an access violation goes to the process's own handlers, so one that no handler takes comes back as its second chance, and continuing that one ends the process, instead of running the faulting instruction again. Breakpoints, single steps, and console breaks continue as handled. On a kernel target, continue acknowledges the exception as handled.
 
 A step is answered at once and runs the way a continue does: while it runs, the editor shows the thread as running, the adapter answers its other requests, and Pause ends the step where it is, for example a step over a call that waits. A step whose thread exits ends with a stop that says so.
 
