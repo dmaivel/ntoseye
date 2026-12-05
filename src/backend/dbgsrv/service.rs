@@ -135,6 +135,8 @@ pub trait ProcessServer: Send {
     /// `flags`, in the server's current directory and environment.
     fn create_process(&mut self, command_line: &str, flags: u32) -> Result<CreatedProcess>;
     fn close_handle(&mut self, handle: u64) -> Result<()>;
+    /// End the process with `exit_code`.
+    fn terminate_process(&mut self, process: u64, exit_code: u32) -> Result<()>;
     /// Set the `DEBUG_PROCESS_*` options of the debug object the server
     /// debugs this connection's processes with.
     fn set_debug_object_options(&mut self, options: u32) -> Result<()>;
@@ -632,6 +634,13 @@ impl ProcessServer for RpcService {
         body.write_u32(options);
         self.call_ok(Method::SetDebugObjectOptions, body, 0)
             .map(drop)
+    }
+
+    fn terminate_process(&mut self, process: u64, exit_code: u32) -> Result<()> {
+        let mut body = Writer::new();
+        body.write_u64(process);
+        body.write_u32(exit_code);
+        self.call_ok(Method::TerminateProcess, body, 0).map(drop)
     }
 
     fn read_virtual(&mut self, process: u64, address: u64, buf: &mut [u8]) -> Result<usize> {

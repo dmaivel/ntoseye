@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::arch::{Arch, IMAGE_FILE_MACHINE_I386};
 use crate::backend::userlive::{MemoryBasicInformation, UserLiveMemory};
 use crate::base::error::{Error, Result};
+use crate::base::types::VirtAddr;
 
 use super::service::{
     CLOSE_PROC_THREAD_HANDLES, GENERIC_CODE_BREAKPOINTS, GENERIC_DATA_BREAKPOINTS, ProcessServer,
@@ -17,6 +18,10 @@ use super::service::{
 /// The most one `ReadVirtual` or `WriteVirtual` moves, far below the largest
 /// reply the service accepts, so a transfer of any size is a run of calls.
 const TRANSFER_CHUNK: usize = 64 * 1024;
+/// `HRESULT_FROM_WIN32(ERROR_PARTIAL_COPY)` and `(ERROR_NOACCESS)`: what
+/// `ReadVirtual` answers for memory it could not read at all.
+const HRESULT_PARTIAL_COPY: u32 = 0x8007_012b;
+const HRESULT_NOACCESS: u32 = 0x8007_03e6;
 
 /// A DbgRpc process server connection.
 ///
@@ -123,7 +128,21 @@ impl DbgsrvClient {
         let mut server = self.server();
         let mut done = 0;
         for chunk in buf.chunks_mut(TRANSFER_CHUNK) {
-            let read = server.read_virtual(process, address.wrapping_add(done as u64), chunk)?;
+            let at = address.wrapping_add(done as u64);
+            let read = match server.read_virtual(process, at, chunk) {
+                Ok(read) => read,
+                // Nothing readable at `at`: an address error, as the other
+                // memory backends report, not the server's raw HRESULT.
+                Err(Error::DbgsrvStatus {
+                    status: HRESULT_PARTIAL_COPY | HRESULT_NOACCESS,
+                    ..
+                }) if done == 0 => return Err(Error::BadVirtualAddress(VirtAddr(at))),
+                Err(Error::DbgsrvStatus {
+                    status: HRESULT_PARTIAL_COPY | HRESULT_NOACCESS,
+                    ..
+                }) => return Err(Error::PartialRead(done)),
+                Err(error) => return Err(error),
+            };
             if read != chunk.len() {
                 return Err(Error::PartialRead(done + read.min(chunk.len())));
             }

@@ -1279,6 +1279,9 @@ impl ProcessServer for MockServer {
         self.debug_object_options.lock().unwrap().push(options);
         Ok(())
     }
+    fn terminate_process(&mut self, _process: u64, _exit_code: u32) -> Result<()> {
+        Ok(())
+    }
     fn create_process(&mut self, _command_line: &str, _flags: u32) -> Result<CreatedProcess> {
         Ok(CreatedProcess {
             pid: PID,
@@ -1961,6 +1964,80 @@ fn a_continue_from_a_breakpoint_runs_on_to_the_next_one() {
     // no `int3`), then planted again behind it.
     assert_eq!(server.stepped(), [FIRST]);
     assert_eq!(server.byte_at(FIRST), Some(0xcc));
+
+    session.cleanup_for_exit().expect("a clean exit");
+    drop(session);
+    handle.join().expect("the server thread");
+}
+
+/// A live process opens at the attach's break-in, which `.lastevent`
+/// reports; a C++ throw passes at its first chance as cdb's defaults pass it,
+/// an access violation stops there, and a plain `g` from it continues not
+/// handled.
+#[test]
+fn a_live_process_follows_cdb_exception_defaults() {
+    use crate::TargetSpec;
+    use crate::backend::dbg_backend::ContinueDisposition;
+    use crate::session::{Cancel, Motion, RunOutcome, Session};
+
+    const EH: u32 = 0xe06d_7363;
+    const AV: u32 = 0xc000_0005;
+    const AV_AT: u64 = RIP + 0x40;
+
+    let server = Arc::new(FakeServer::new(Arch::Amd64));
+    {
+        let mut events = server.events.lock().unwrap();
+        events.truncate(2); // keep CreateProcess and the break-in
+        events.push(exception_event(EH, RIP));
+        events.push(exception_event(AV, AV_AT));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let connect = endpoint(&listener);
+    let handle = serve(listener, Arc::clone(&server));
+    let mut session = Session::open(&TargetSpec::Dbgsrv {
+        connect,
+        target: DbgsrvTarget::Attach { pid: PID },
+    })
+    .expect("a live user session");
+
+    let held = &session.last_event.as_ref().expect("the break-in").stop;
+    assert_eq!(held.exception_code, Some(STATUS_BREAKPOINT));
+    assert_eq!(held.exception_address, Some(BREAK_IN));
+    let disposition = session.go_disposition();
+    assert_eq!(disposition, ContinueDisposition::Handled);
+
+    let outcome = session
+        .run(
+            Motion::Continue { disposition },
+            &Cancel::within(Duration::from_secs(10)),
+        )
+        .expect("a run");
+    assert!(
+        matches!(outcome, RunOutcome::Stopped(_)),
+        "no stop: {outcome:?}"
+    );
+    let stop = &session.last_event.as_ref().expect("the fault").stop;
+    assert_eq!(stop.exception_code, Some(AV));
+    assert_eq!(stop.exception_address, Some(AV_AT));
+    assert_eq!(session.go_disposition(), ContinueDisposition::NotHandled);
+    {
+        let calls = server.calls.lock().unwrap();
+        let continues: Vec<u32> = calls
+            .iter()
+            .filter(|(stub, _)| *stub == stub_index(Method::ContinueEvent))
+            .map(|(_, body)| read_u32(body, 0))
+            .collect();
+        // The creation and the break-in go on handled; the throw is passed
+        // to the process's handlers.
+        assert_eq!(
+            continues,
+            [
+                DBG_CONTINUE,
+                DBG_CONTINUE,
+                ContinueDisposition::NotHandled.ntstatus()
+            ]
+        );
+    }
 
     session.cleanup_for_exit().expect("a clean exit");
     drop(session);

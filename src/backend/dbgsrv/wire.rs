@@ -118,6 +118,7 @@ define_methods! {
     AttachProcess = 15 => "AttachProcess",
     DetachProcess = 16 => "DetachProcess",
     CreateProcessW = 17 => "CreateProcessW",
+    TerminateProcess = 18 => "TerminateProcess",
     CloseHandle = 21 => "CloseHandle",
     /// `SetDebugObjectOptions`: whether the server's debug object kills or
     /// detaches its processes when it closes (the connection goes).

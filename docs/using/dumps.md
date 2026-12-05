@@ -245,7 +245,7 @@ The dump is a snapshot of a process that no longer runs, so execution control, b
 
 ```text
 0: minidump> !pcr
-error: !pcr: this needs a kernel target; a user-mode minidump holds one process and no kernel
+error: !pcr: this needs a kernel target; a user-mode target has one process and no kernel
 ```
 
 On a user-mode minidump, {command}`help` leaves these commands out of its list and says how many there are; `help <command>` still describes any of them.

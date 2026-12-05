@@ -28,7 +28,7 @@ use crate::nt::symbols::ntoseye_home;
 use crate::nt::target::hang::bugcheck_processor_from_freeze_states;
 use crate::nt::target::{LiveUserProcess, Target, TargetKind};
 use crate::nt::userdump::{self, UserDump, UserDumpBackend};
-use crate::session::exception_policy::ExceptionPolicyTable;
+use crate::session::exception_policy::{ExceptionDefaults, ExceptionPolicyTable};
 use crate::session::{ContinueOutcome, Session, StopResolution};
 use crate::{Backend, TargetSpec};
 
@@ -227,10 +227,21 @@ impl Session {
             DbgsrvTarget::Create { .. } => None,
         };
         let client = Arc::new(DbgsrvClient::connect(connect, progress)?);
-        let backend = DbgsrvBackend::connect(Arc::clone(&client), target, progress)?;
+        let mut backend = DbgsrvBackend::connect(Arc::clone(&client), target, progress)?;
+        // The process is held at a real event (its creation, or the attach's
+        // break-in), which `.lastevent` reports as cdb's does.
+        let initial = backend.held_stop().cloned();
         let phys = Arc::new(PhysMem::user_live(backend.user_memory(), backend.arch()));
         let process = LiveUserProcess::new(backend.live_state(), backend.selected_tid());
-        let mut debugger = Target::with_live_user_process(phys, process)?;
+        let mut debugger = match Target::with_live_user_process(phys, process) {
+            Ok(debugger) => debugger,
+            Err(error) => {
+                // A process this open created (one it refuses, such as a
+                // WOW64 one) is ended rather than left running unasked.
+                backend.end_created();
+                return Err(error);
+            }
+        };
         // Ctrl+C raises the target's flag; the backend's stop wait polls it,
         // so one thread services a break-in.
         debugger.set_interrupt(backend.interrupt_flag());
@@ -243,6 +254,10 @@ impl Session {
         }
         let mut session = Self::new_with_target(debugger, Box::new(backend), None)?;
         session._instance_guard = guard;
+        if let Some(stop) = initial {
+            session.target.last_exception_code = stop.exception_code;
+            session.record_stop_event(&stop);
+        }
         Ok(session)
     }
 
@@ -429,6 +444,11 @@ impl Session {
         // A user dump has no kernel: no debugger data, DbgPrint buffer, or
         // kernel functions to trap.
         let kernel = target.kind() == TargetKind::Kernel;
+        let exception_defaults = if target.kind() == TargetKind::UserLive {
+            ExceptionDefaults::UserLive
+        } else {
+            ExceptionDefaults::BreakAll
+        };
         // ARM64 register snapshots expose TTBR1 via the synthetic `cr3` slot;
         // hand the resolved kernel root to the backend so it can fill it.
         backend.set_kernel_dtb(target.kernel_dtb());
@@ -478,7 +498,7 @@ impl Session {
             breakpoints,
             register_map,
             current_thread,
-            exception_policies: ExceptionPolicyTable::default(),
+            exception_policies: ExceptionPolicyTable::new(exception_defaults),
             parked_windows_thread: None,
             reload_module_list_pending,
             bugcheck_trap,

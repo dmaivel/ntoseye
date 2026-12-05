@@ -514,7 +514,8 @@ impl Session {
     /// dump consumers that have no execution backend.
     pub fn target_version(&mut self) -> Result<TargetVersion> {
         let mut detail = self.target.target_version()?;
-        if detail.processors.is_none() {
+        // A user-mode backend's threads are the process's, not processors.
+        if detail.processors.is_none() && !self.target.is_user_target() {
             detail.processors = self
                 .backend
                 .thread_list()

@@ -121,14 +121,14 @@ pub enum Error {
     #[error("ntoskrnl not found")]
     NtoskrnlNotFound,
 
-    /// A kernel operation on a user-mode minidump.
-    #[error("this needs a kernel target; a user-mode minidump holds one process and no kernel")]
+    /// A kernel operation on a user-mode target (a minidump or a live process).
+    #[error("this needs a kernel target; a user-mode target has one process and no kernel")]
     KernelRequired,
 
-    /// A physical-memory or page-table operation on a user-mode minidump.
+    /// A physical-memory or page-table operation on a user-mode target.
     #[error(
-        "a user-mode minidump holds captured process memory by virtual address; it has no \
-         physical memory or page tables"
+        "a user-mode target reads process memory by virtual address; it has no physical \
+         memory or page tables"
     )]
     NoPhysicalMemory,
 

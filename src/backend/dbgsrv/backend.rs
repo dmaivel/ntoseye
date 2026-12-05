@@ -35,6 +35,9 @@ use super::service::{
     MAX_PROCESS_THREADS, PROC_INFO_NO_SUSPEND,
 };
 
+/// `DBG_TERMINATE_PROCESS`: the exit status of a process its debugger ends.
+const DBG_TERMINATE_PROCESS: u32 = 0x4001_0004;
+
 /// How long one `WaitForEvent` may take, so a Ctrl+C seen between polls can
 /// break the process in without a second thread.
 const EVENT_POLL_MS: u32 = 100;
@@ -138,6 +141,9 @@ pub struct DbgsrvBackend {
     /// the backend leaves the process the same way otherwise, so no error
     /// path keeps it frozen under a debugger that is gone.
     left: bool,
+    /// Whether this backend started the process (`Create`) rather than
+    /// attached to one.
+    created: bool,
 }
 
 impl DbgsrvBackend {
@@ -244,6 +250,7 @@ impl DbgsrvBackend {
             armed_step: None,
             hardware: BTreeMap::new(),
             left: false,
+            created: matches!(target, DbgsrvTarget::Create { .. }),
         };
         backend.reload_threads()?;
         progress(&format!("dbgsrv: {} thread(s)", backend.threads.len()));
@@ -287,9 +294,26 @@ impl DbgsrvBackend {
         self.pid
     }
 
+    /// The event the process is held at, `None` while it runs.
+    pub fn held_stop(&self) -> Option<&StopEvent> {
+        self.stop.as_ref().filter(|_| !self.running)
+    }
+
     /// The process server's handle to the process.
     pub fn process_handle(&self) -> u64 {
         self.process.handle()
+    }
+
+    /// End the process if this backend started it: for an open that fails
+    /// once the process exists (a refused WOW64 process), whose user never
+    /// got a session to run it in. Dropping the backend then detaches.
+    pub fn end_created(&mut self) {
+        if self.created && !self.left {
+            let _ = self
+                .client
+                .server()
+                .terminate_process(self.process_handle(), DBG_TERMINATE_PROCESS);
+        }
     }
 
     /// The virtual-memory adapter bound to this process.
@@ -1025,6 +1049,12 @@ impl DebugBackend for DbgsrvBackend {
     }
 
     fn remove_breakpoint(&mut self, addr: u64) -> Result<()> {
+        // An exited process has no memory left to restore the site in.
+        if self.process.exit_code().is_some() {
+            self.patched.remove(&addr);
+            self.service_plants.remove(&addr);
+            return Ok(());
+        }
         if self.client.generic_code_breakpoints() {
             return self.restore_site(addr);
         }

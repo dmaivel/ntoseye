@@ -130,10 +130,10 @@ impl TargetSpec {
                 parse_endpoint(connect)?;
                 match target {
                     DbgsrvTarget::Attach { pid } if *pid == 0 => {
-                        return Err(invalid("dbgsrv --process needs a nonzero process id"));
+                        return Err(invalid("a dbgsrv process to attach to needs a nonzero id"));
                     }
                     DbgsrvTarget::Create { command_line } if command_line.trim().is_empty() => {
-                        return Err(invalid("dbgsrv --create needs a command line"));
+                        return Err(invalid("a dbgsrv process to create needs a command line"));
                     }
                     DbgsrvTarget::Attach { .. } | DbgsrvTarget::Create { .. } => {}
                 }
