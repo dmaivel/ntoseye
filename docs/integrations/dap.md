@@ -128,7 +128,7 @@ dap.configurations.c = {
 
 ## Attach arguments
 
-Kernel debugging does not start a process, so `launch` and `attach` do the same thing, and both accept the same target options as the command line.
+`launch` and `attach` do the same thing and accept the same target options as the command line. The arguments decide whether a process starts: only a `dbgsrv` target with `create` starts one.
 
 | Argument | Meaning |
 | --- | --- |
@@ -139,7 +139,7 @@ Kernel debugging does not start a process, so `launch` and `attach` do the same 
 | `kdnetKey` | KDNET encryption key (four base-36 components). |
 | `kdHandshakeTimeout` | Optional positive integer seconds for the initial KD/KDNET handshake, for `kd` and `kdnet` only. Overrides `NTOSEYE_KD_TIMEOUT`; when omitted, uses the environment variable or the default of 8 seconds. |
 | `memorySource` | `auto`, `host`, or `kd`, for KD and KDNET only. When omitted, the adapter's `--memory-source` applies, `auto` without one. |
-| `dump` | Opens a crash dump or a [user-mode minidump](#user-mode-minidumps) instead of attaching to a live VM, and has priority over the other live options. Combining it with `kdHandshakeTimeout` is rejected. |
+| `dump` | Opens a crash dump or a [user-mode minidump](#user-mode-minidumps) instead of attaching to a live VM, and has priority over the other live options. Combining it with `kdHandshakeTimeout`, `process`, or `create` is rejected. |
 | `symbolPath` | Directories or symbol servers to add to the end of the symbol path, in {command}`.sympath` syntax. |
 | `sourcePath` | Source-path mappings to add to the end of the source path, in {command}`.srcpath` syntax. |
 

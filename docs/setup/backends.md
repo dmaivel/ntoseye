@@ -34,16 +34,24 @@ To start the process under the debugger instead of attaching, replace
 `dbgsrv.exe`; AMD64 and ARM64 targets are supported over `tcp`
 (`tcp:server=<host>,port=<port>`) and Windows named pipes
 (`npipe:server=<host>,pipe=<name>`, or `npipe:pipe=<name>` for the local
-machine), each with optional `password=<secret>` authentication (up to 12
-UTF-16 characters, matching `dbgeng.dll`). x86/WOW64 processes and `ssl`,
-`spipe`, `1394`, and `com` transports are refused with an explicit error.
+machine), each with an optional `password=<secret>` (up to 12 UTF-16
+characters, matching `dbgeng.dll`). The password is sent Base64-encoded, which
+is cleartext, not encryption: anyone who can see the connection can read it.
+x86/WOW64 processes and `ssl`, `spipe`, `1394`, and `com` transports are
+refused with an explicit error.
 
 Once attached, the session is the user-mode one a minidump session has — `lm`,
 `~`, `r`, `bp`, `g`, `k`, `!peb`, `!teb`, `!dlls`, `!address` — with live
 memory and live threads, while the kernel-only commands (`!process`, `!pcr`,
-kernel `lm`) stay refused as `KernelRequired`. When the target process exits,
-the REPL reports `process exited (0x...)`, DAP emits `exited` and `terminated`
-events, and `ntoseye gdbserver` replies with `W<code>`.
+kernel `lm`) are refused because they need a kernel target. When the target
+process exits, the REPL reports `process exited (0x...)`, DAP emits `exited`
+and `terminated` events, and `ntoseye gdbserver` replies with `W<code>`.
+
+Quitting detaches from the process and leaves it running, including one that
+`--create` started. This differs from `cdb`, whose `q` ends the process (its
+`qd` detaches). Several ntoseye sessions can debug different processes behind
+one server; a second ntoseye on the same machine that attaches to a process
+one already debugs fails at once.
 
 The server checks which revision of its `IUserDebugServices` interface a client
 speaks (`QueryInterface` with a code the interface generator derives) and

@@ -143,6 +143,8 @@ The `open` tool accepts the same backend, connect, and key values. Its optional 
 
 `dbgsrv` opens a live user-mode process, so it takes `process` (the pid to attach to) or `create` (the command line to start under the debugger), exactly one of them, and rejects `key`, `kd_handshake_timeout`, and `memory_source`. The other backends reject `process` and `create`.
 
+Like a VM, a process that `open` attaches to keeps running, and {command}`break` stops it. A process that `create` starts is held at its first debug event instead, before any of its own code runs, so the agent can set breakpoints before {command}`g`.
+
 ```json
 {"backend": "dbgsrv", "connect": "tcp:server=devbox,port=5005", "process": 4321}
 ```

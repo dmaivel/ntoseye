@@ -23714,10 +23714,11 @@ def attach(backend: Literal["kd", "kdnet", "gdb", "dbgsrv", "memory", "dmp"] = .
 
     `backend` is one of `"kd"` (default), `"kdnet"`, `"gdb"`, `"dbgsrv"`,
     `"memory"`, or `"dmp"`. `connect` is the backend target: a socket path or
-    address for kd/kdnet/gdb, a `tcp:server=<host>,port=<port>` process-server
-    endpoint for dbgsrv, or the dump file path for dmp: a kernel crash dump, or
-    a Windows user-mode minidump, whose process and threads
-    `Debugger.user_dump` holds. Without `connect`, the function uses the
+    address for kd/kdnet/gdb, a process-server endpoint for dbgsrv
+    (`tcp:server=<host>,port=<port>` or `npipe:[server=<host>,]pipe=<name>`,
+    with an optional `,password=<secret>`), or the dump file path for dmp: a
+    kernel crash dump, or a Windows user-mode minidump, whose process and
+    threads `Debugger.user_dump` holds. Without `connect`, the function uses the
     default of the backend, but dmp has no default and needs a path, and so
     does dbgsrv. kdnet needs `key`.
     `memory_source` is `auto`, `host`, or `kd` for KD/KDNET.
@@ -23728,10 +23729,11 @@ def attach(backend: Literal["kd", "kdnet", "gdb", "dbgsrv", "memory", "dmp"] = .
     attach to, or the command line to start under the debugger, exactly one of
     them, and neither for any other backend.
 
-    For kd/kdnet/gdb/dbgsrv, the function takes an instance lock for the target
-    before it makes the backend, so a second live attach to the same target
-    fails immediately without interfering with the handshake that the first
-    session owns. The memory and dmp backends are passive.
+    For kd/kdnet/gdb, the function takes an instance lock for the target before
+    it makes the backend, so a second live attach to the same target fails
+    immediately without interfering with the handshake that the first session
+    owns. A dbgsrv `process` attach takes one for that process on that server.
+    The memory and dmp backends are passive.
     """
 
 def decode_error(code: int) -> ErrorCode:
