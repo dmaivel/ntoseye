@@ -42,11 +42,12 @@ Every stop costs the agent tokens, so the server draws stops more compactly than
 
 ### The trailer
 
-The trailer takes one of three forms:
+The trailer takes one of these forms:
 
 - `[target running]`
 - `[target halted @ <vcpu> <rip> <symbol> | process <name> (<pid>) | scope <name> (<pid>)]`
 - `[minidump <name> (pid <pid>), <n> threads | thread ~<n> <pid>.<tid> <rip> <symbol> | exception <code> on ~<n> <pid>.<tid>]`, for a [user-mode minidump](#user-mode-minidumps)
+- `[target halted @ thread ~<n> <tid> <rip> <symbol> | process <name> (PID <pid>)]` and, once the process ended, `[target exited (<code>) | process <name> (PID <pid>)]`, for a [live user-mode process](#live-user-mode-processes)
 
 In the halted form, `process` is the process whose page tables the stopped vCPU has loaded, or, where two processes share them, the stopped thread's (Idle, not System, on an idle processor), and `scope` is the {command}`.process` inspection scope that memory commands read through. A plain {command}`.process` scope ends when the target resumes; one that `.process /i` or {command}`attach` selected stays until its process exits, so `process` and `scope` can differ.
 
@@ -87,7 +88,7 @@ When a backtrace goes through a module whose PDB is not in the cache yet, ntosey
 
 ## Target at server start
 
-The server reads `--backend`, `--connect`, `--kdnet-key`, and `--dump` to attach at launch, so you must set up the VM and its debug transport the same way as for the REPL. For more information, refer to [Choosing a backend](../setup/backends.md). Without these options, the server starts with no target, and the client attaches with `open`.
+The server reads `--backend`, `--connect`, `--kdnet-key`, `--process`, `--create`, and `--dump` to attach at launch, so you must set up the VM and its debug transport the same way as for the REPL. For more information, refer to [Choosing a backend](../setup/backends.md). Without these options, the server starts with no target, and the client attaches with `open`.
 
 The guest runs freely between calls. When a breakpoint on a shared page stops the wrong process, ntoseye absorbs the hit in the background and lets the guest continue, so the guest does not stay frozen.
 
@@ -107,7 +108,24 @@ The trailer names the selected thread and the exception:
 [minidump powershell.exe (PID 4340), 20 threads | thread ~17 10f4.cc4 0x7ff9493c2d14 ntdll!NtGetContextThread+0x14 | exception 0xe0d7e5e1 on ~17 10f4.cc4]
 ```
 
-{command}`~` lists the threads and `~<n>s` selects one, and `.ecxr; k` shows the stack of the exception. Commands that need a kernel, run control, breakpoints, and writes return an error result (`isError`), such as `!process: this needs a kernel target; a user-mode minidump holds one process and no kernel` or `the minidump backend cannot run or step the target`.
+{command}`~` lists the threads and `~<n>s` selects one, and `.ecxr; k` shows the stack of the exception. Commands that need a kernel, run control, breakpoints, and writes return an error result (`isError`), such as `!process: this needs a kernel target; a user-mode target has one process and no kernel` or `the minidump backend cannot run or step the target`.
+
+## Live user-mode processes
+
+`open` with `backend: dbgsrv` debugs one process behind a [DbgRpc process server](../setup/backends.md#debugging-a-user-mode-process-over-a-process-server), and its result names the process and its threads:
+
+```json
+{"backend": "dbgsrv", "connect": "tcp:server=devbox,port=5005", "status": "connected", "running": true,
+ "target": "user-mode process", "process": "PING.EXE (PID 4321)", "threads": 6, "thread": "1680"}
+```
+
+A process that `open` attaches to keeps running, as a VM does, and {command}`break` stops it. A process that `create` starts is held at its creation instead (`"running": false`), before the loader maps its DLLs, so the agent can set breakpoints before {command}`g`: a {command}`bu` on a DLL that is not loaded yet resolves once the DLL loads, and needs no `/p`. The first {command}`g` stops at the loader's initial breakpoint (`ntdll!LdrpDoDebuggerBreak`), as in WinDbg, and the next one runs to the breakpoints.
+
+```text
+[target halted @ thread ~0 1680 0x7ffb1ce51490 iphlpapi!IcmpSendEcho2Ex | process PING.EXE (PID 4321)]
+```
+
+When the process ends, the result says `process exited (<code>)` and the trailer becomes `[target exited (<code>) | process <name> (PID <pid>)]`. Call `close` and then `open` to debug another process. `close` detaches and leaves the process running, including one that `create` started.
 
 ## stdio (default)
 
@@ -143,7 +161,7 @@ The `open` tool accepts the same backend, connect, and key values. Its optional 
 
 `dbgsrv` opens a live user-mode process, so it takes `process` (the pid to attach to) or `create` (the command line to start under the debugger), exactly one of them, and rejects `key`, `kd_handshake_timeout`, and `memory_source`. The other backends reject `process` and `create`.
 
-Like a VM, a process that `open` attaches to keeps running, and {command}`break` stops it. A process that `create` starts is held at its first debug event instead, before any of its own code runs, so the agent can set breakpoints before {command}`g`.
+Like a VM, a process that `open` attaches to keeps running, and {command}`break` stops it. A process that `create` starts is held at its first debug event instead, before any of its own code runs, so the agent can set breakpoints before {command}`g`. For more information, refer to [Live user-mode processes](#live-user-mode-processes).
 
 ```json
 {"backend": "dbgsrv", "connect": "tcp:server=devbox,port=5005", "process": 4321}

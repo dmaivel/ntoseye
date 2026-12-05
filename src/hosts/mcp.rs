@@ -105,9 +105,22 @@ fn cleanup_session(ctx: &mut Session) {
 }
 
 /// What `open` reports of the contexts a session has: a user-mode minidump's
-/// process, threads, selected thread, and exception, or a kernel target's
+/// process, threads, selected thread, and exception, a live user-mode
+/// process's name, threads, and selected thread, or a kernel target's
 /// processor count.
 fn opened_contexts(ctx: &mut Session) -> Value {
+    if let Some(process) = live_process_label(ctx) {
+        let threads = ctx
+            .target
+            .live_user_process()
+            .map_or(0, |live| live.thread_count());
+        return json!({
+            "target": "user-mode process",
+            "process": process,
+            "threads": threads,
+            "thread": ctx.current_thread,
+        });
+    }
     let Some(info) = ctx.target.user_dump_info() else {
         let processors = ctx.backend.thread_list().map(|t| t.len()).unwrap_or(1);
         return json!({ "processors": processors });
@@ -127,8 +140,8 @@ fn opened_contexts(ctx: &mut Session) -> Value {
 /// Returns the sender the handlers use to reach it and [`opened_contexts`].
 fn spawn_session(spec: TargetSpec) -> anyhow::Result<(mpsc::UnboundedSender<Command>, Value)> {
     // The contexts ride back with the ready signal because a processor count
-    // can only be asked for while the target is halted, which it stops being
-    // at the end of this function.
+    // can only be asked for while the target is halted, which a live target
+    // stops being before the signal.
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Value, String>>();
     let (tx, mut rx) = mpsc::unbounded_channel::<Command>();
 
@@ -161,9 +174,19 @@ fn spawn_session(spec: TargetSpec) -> anyhow::Result<(mpsc::UnboundedSender<Comm
         );
         let mut actor = match open_session(&spec, &mut |line| eprintln!("{line}")) {
             Ok(mut ctx) => {
-                let contexts = opened_contexts(&mut ctx);
+                let mut contexts = opened_contexts(&mut ctx);
                 // An agent reads every stop; a step shows what changed.
                 ctx.compact_stops = true;
+                // For live targets the MCP keeps the guest running between
+                // calls, as a VM or an attached process would run without a
+                // debugger; tools that need a stopped target ask the client
+                // to `break`.
+                if !stays_halted && !ctx.backend.is_running() {
+                    let _ = ctx.backend.continue_execution();
+                }
+                if let Value::Object(contexts) = &mut contexts {
+                    contexts.insert("running".into(), ctx.backend.is_running().into());
+                }
                 let _ = ready_tx.send(Ok(contexts));
                 Actor {
                     ctx,
@@ -176,13 +199,6 @@ fn spawn_session(spec: TargetSpec) -> anyhow::Result<(mpsc::UnboundedSender<Comm
                 return;
             }
         };
-
-        // For live targets the MCP keeps the guest running between calls, as
-        // a VM or an attached process would run without a debugger; tools
-        // that need a stopped target ask the client to `interrupt`.
-        if !stays_halted && !actor.ctx.backend.is_running() {
-            let _ = actor.ctx.backend.continue_execution();
-        }
 
         // `blocking_recv` is valid here: a plain std thread, no runtime. Clean
         // up on an explicit `Shutdown` (Ctrl+C / client disconnect) and if the
@@ -519,6 +535,54 @@ fn user_dump_trailer(ctx: &Session, status: &RunStatus) -> Option<String> {
     Some(line)
 }
 
+/// A live user-mode process as `open` and the trailer name it:
+/// `PING.EXE (PID 4321)`. `None` on any other target.
+fn live_process_label(ctx: &Session) -> Option<String> {
+    let process = ctx.target.live_user_process()?;
+    let pid = process.pid();
+    // A process stopped at its creation has no loader list yet; its image is
+    // then the one module it has.
+    let name = match process.modules.first() {
+        Some(module) => Some(module.name.clone()),
+        None => ctx.target.live_process_image().map(|module| module.name),
+    };
+    Some(match name {
+        Some(name) => format!("{name} (PID {pid})"),
+        None => format!("PID {pid}"),
+    })
+}
+
+/// [`status_trailer`] on a live user-mode process, which has threads rather
+/// than processors: the stopped thread's `~` number, and the process, or how
+/// the process exited once it has. `None` on any other target, and while the
+/// process runs, which [`status_trailer`] already says.
+fn user_live_trailer(ctx: &mut Session, status: &RunStatus) -> Option<String> {
+    if status.running {
+        return None;
+    }
+    let process = live_process_label(ctx)?;
+    // A halted process with no location is one that exited, which every
+    // backend call then answers with its exit code.
+    if status.rip.is_none()
+        && let Err(Error::ProcessExited(code)) =
+            ctx.backend.set_current_thread(&status.current_thread)
+    {
+        return Some(format!("[target exited ({code:#x}) | process {process}]"));
+    }
+    let id = &status.current_thread;
+    let mut line = match ctx.target.user_thread_index_for_backend_id(id) {
+        Some(index) => format!("[target halted @ thread ~{index} {id}"),
+        None => format!("[target halted @ thread {id}"),
+    };
+    match (status.rip, status.symbol.as_deref()) {
+        (Some(rip), Some(symbol)) => line.push_str(&format!(" {rip:#x} {symbol}")),
+        (Some(rip), None) => line.push_str(&format!(" {rip:#x}")),
+        (None, _) => {}
+    }
+    line.push_str(&format!(" | process {process}]"));
+    Some(line)
+}
+
 /// Run one line through the shared remote REPL dispatch: its output, the
 /// guest's debug output since the last call, paged to fit, and the run-state
 /// trailer.
@@ -543,6 +607,7 @@ fn run_command(
     }
     let mut text = lock_outputs(outputs).fit(&text);
     let trailer = user_dump_trailer(&actor.ctx, &remote.status)
+        .or_else(|| user_live_trailer(&mut actor.ctx, &remote.status))
         .unwrap_or_else(|| status_trailer(&remote.status));
     text.push_str(&trailer);
     let content = vec![ContentBlock::text(text)];
@@ -600,7 +665,7 @@ impl NtoseyeMcp {
     }
 
     #[tool(
-        description = "Run one line of ntoseye's WinDbg-style REPL (`;` separates commands) and return its text (styling stripped) followed by a `[target ...]` trailer with the run state (`[minidump ...]` on a user-mode minidump: its process, thread count, selected thread, and exception). This is the whole debugger: `help` lists every command; `help <cmd>` explains one. Common: `!process 0 0` / `!process <pid|name>` (processes), `.process /p <pid>` / `.process 0` (address-space scope), `lm` (modules), `dt <type> [addr]` (struct layout/read), `x <mod>!<pat>` (symbols), `dq/dd/db <addr> [l<n>]` (memory), `u <addr>` (disassemble), `k` (backtrace; halted), `r` (registers; halted), `bp/bl/bc/bd/be` (breakpoints; halted), `!analyze`. Run control is bounded by timeout_ms: `g`/`p`/`t`/`gu`/`pa`... resume and wait for the next stop; if none arrives the result ends with `[target running]` and the target keeps running. A step on the same thread shows only what changed. Like typing at a running WinDbg, a halted-only command (`k`, `r`, `bp`, ...) or another resuming command sent while the target runs waits for the stop a breakpoint causes, then runs (a resuming one is instead refused once, so the stop is seen before it is continued past); with no breakpoint set it is refused at once, so send `break` first (an empty line waits anyway). Each command on a `;` line is admitted against the target's state at that point, so `break; bp <addr>; g` works as one line. A command that reports an error ends its line, and the result is then an error. A stop that happened between calls is shown at the top of the next result. A result over about 24k characters shows its first page and an `[output <id>: ...]` footer for the `output` tool. Guest DbgPrint lines captured since the previous call are appended as `[dbgprint] ...`.",
+        description = "Run one line of ntoseye's WinDbg-style REPL (`;` separates commands) and return its text (styling stripped) followed by a `[target ...]` trailer with the run state (`[minidump ...]` on a user-mode minidump: its process, thread count, selected thread, and exception; on a dbgsrv process, the halted form names the `~` thread and the process, and `[target exited (<code>) | process ...]` follows its exit). This is the whole debugger: `help` lists every command; `help <cmd>` explains one. Common: `!process 0 0` / `!process <pid|name>` (processes), `.process /p <pid>` / `.process 0` (address-space scope), `lm` (modules), `dt <type> [addr]` (struct layout/read), `x <mod>!<pat>` (symbols), `dq/dd/db <addr> [l<n>]` (memory), `u <addr>` (disassemble), `k` (backtrace; halted), `r` (registers; halted), `bp/bl/bc/bd/be` (breakpoints; halted), `!analyze`. Run control is bounded by timeout_ms: `g`/`p`/`t`/`gu`/`pa`... resume and wait for the next stop; if none arrives the result ends with `[target running]` and the target keeps running. A step on the same thread shows only what changed. Like typing at a running WinDbg, a halted-only command (`k`, `r`, `bp`, ...) or another resuming command sent while the target runs waits for the stop a breakpoint causes, then runs (a resuming one is instead refused once, so the stop is seen before it is continued past); with no breakpoint set it is refused at once, so send `break` first (an empty line waits anyway). Each command on a `;` line is admitted against the target's state at that point, so `break; bp <addr>; g` works as one line. A command that reports an error ends its line, and the result is then an error. A stop that happened between calls is shown at the top of the next result. A result over about 24k characters shows its first page and an `[output <id>: ...]` footer for the `output` tool. Guest DbgPrint lines captured since the previous call are appended as `[dbgprint] ...`.",
         annotations(
             title = "Run a debugger command",
             read_only_hint = false,
@@ -680,7 +745,7 @@ impl NtoseyeMcp {
     }
 
     #[tool(
-        description = "Attach to a target: a live Windows VM over kd/kdnet/gdb/memory, or a dump file (backend=dump, connect=<path>): a kernel crash dump, or a Windows user-mode minidump (one process's modules, threads, and memory, with no kernel; it never runs, so run control, breakpoints, and writes are refused, as are kernel commands). Must be called before other tools when the server was started without --connect/--dump. Only one session can be active at a time. Returns {status:\"connected\", backend, connect, processors}; for a user-mode minidump {status, backend, connect, target, process, threads, thread (the selected one), exception (or null)} instead of processors.",
+        description = "Attach to a target: a live Windows VM over kd/kdnet/gdb/memory, a live user-mode process behind a DbgRpc process server (backend=dbgsrv, connect=<endpoint>, and process=<pid> to attach, which leaves it running, or create=<command line> to start one, which is held at its creation so breakpoints can be set before `g`; kernel commands are refused), or a dump file (backend=dump, connect=<path>): a kernel crash dump, or a Windows user-mode minidump (one process's modules, threads, and memory, with no kernel; it never runs, so run control, breakpoints, and writes are refused, as are kernel commands). Must be called before other tools when the server was started without a target. Only one session can be active at a time. Returns {status:\"connected\", backend, connect, running, processors}; for a dbgsrv process {status, backend, connect, running, target, process, threads, thread (the selected one)}; for a user-mode minidump {status, backend, connect, running, target, process, threads, thread, exception (or null)} instead of processors.",
         annotations(
             title = "Attach to a target",
             read_only_hint = false,
@@ -718,7 +783,7 @@ impl NtoseyeMcp {
     }
 
     #[tool(
-        description = "Close the active debugger session (restores breakpoints and resumes the guest) so a new one can be opened. Returns {status:\"closed\"}, or {status:\"pending\", warning} if the shutdown timed out (retry shortly). Cancels an in-progress open if one is pending.",
+        description = "Close the active debugger session (restores breakpoints and resumes the guest; a dbgsrv process is detached and keeps running, including one that create started) so a new one can be opened. Returns {status:\"closed\"}, or {status:\"pending\", warning} if the shutdown timed out (retry shortly). Cancels an in-progress open if one is pending.",
         annotations(
             title = "Detach from the target",
             read_only_hint = false,
@@ -790,7 +855,8 @@ impl rmcp::ServerHandler for NtoseyeMcp {
             ))
             .with_instructions(
                 "ntoseye: a WinDbg-like kernel debugger for a Windows VM (KVM/QEMU, \
-                 VMware, UTM), a kernel crash dump, or a Windows user-mode minidump. \
+                 VMware, UTM), a kernel crash dump, a Windows user-mode minidump, or a \
+                 live user-mode process behind a dbgsrv process server. \
                  Drive it with the `command` tool, which \
                  runs one REPL line in WinDbg-style syntax and returns its text plus a \
                  `[target ...]` trailer; `help` lists commands. A user-mode minidump \
@@ -798,6 +864,13 @@ impl rmcp::ServerHandler for NtoseyeMcp {
                  the selected thread and the exception; `~` lists its threads and `~Ns` \
                  selects one; `k`, `r`, `.ecxr`, `.exr -1`, `!analyze`, `lm`, `dt`, and \
                  memory commands work; it never runs, and kernel commands are refused. \
+                 A dbgsrv process is the same user-mode session with live memory and \
+                 threads: one that `open` attaches to keeps running (`break` stops it), \
+                 one that `open` creates is held at its creation, before its DLLs load, \
+                 so set breakpoints first (`bu iphlpapi!IcmpSendEcho2Ex` waits for the \
+                 module; no `/p` is needed) and then `g`, whose first stop is the \
+                 loader's initial breakpoint; its trailer names the `~` thread and the \
+                 process, and says `exited` once the process ends. \
                  The guest runs freely by \
                  default: memory, process, module, and struct commands work live, while \
                  registers, backtraces, stepping, and breakpoint changes need the VM \
@@ -826,9 +899,10 @@ impl rmcp::ServerHandler for NtoseyeMcp {
                  symbols and `bp nt!...` work there, process and module lists do not yet. \
                  `g` lets boot continue; while running, wait rather than enumerating \
                  stale state. If no session is open and the user has not said \
-                 how the VM is exposed (kd socket path, kdnet key, gdb address, or a dump \
-                 file), ask them before calling `open` rather than guessing; the defaults \
-                 only fit the documented QEMU setup.",
+                 how the VM is exposed (kd socket path, kdnet key, gdb address, a dump \
+                 file, or a dbgsrv endpoint and the process), ask them before calling \
+                 `open` rather than guessing; the defaults only fit the documented QEMU \
+                 setup.",
             )
     }
 }
@@ -1623,5 +1697,61 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.message.contains("no debugger session"), "{err:?}");
+    }
+
+    /// A dbgsrv process opens as a process with threads, not processors, and
+    /// runs; once it exits, the trailer says so instead of a halted thread
+    /// with no location.
+    #[test]
+    fn a_dbgsrv_process_opens_as_a_process_and_its_exit_ends_the_trailer() {
+        use crate::arch::Arch;
+        use crate::backend::dbgsrv::tests::{FakeServer, PID, endpoint, serve};
+        use std::net::TcpListener;
+
+        let server = Arc::new(FakeServer::new(Arch::Amd64).running_code());
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let connect = endpoint(&listener);
+        let _server = serve(listener, server);
+        let (tx, contexts) = spawn_session(TargetSpec::Dbgsrv {
+            connect,
+            target: DbgsrvTarget::Attach { pid: PID },
+        })
+        .expect("an attach");
+        assert_eq!(contexts["target"], "user-mode process", "{contexts}");
+        assert!(
+            contexts["process"]
+                .as_str()
+                .is_some_and(|process| process.ends_with(&format!("(PID {PID})"))),
+            "{contexts}"
+        );
+        assert_eq!(contexts["threads"], 1, "{contexts}");
+        assert_eq!(contexts["running"], true, "{contexts}");
+        assert!(contexts.get("processors").is_none(), "{contexts}");
+
+        // The attach runs the fake process off the end of its code, and an
+        // empty line waits for that exit.
+        let (reply, result) = oneshot::channel();
+        let outputs = SharedOutputs::default();
+        tx.send(Command::Run {
+            job: Box::new(move |actor| {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let budget = StopWaitBudget::new(Duration::from_secs(10), cancel);
+                run_command(actor, "", budget, &outputs)
+            }),
+            reply,
+        })
+        .expect("the actor");
+        let result = result.blocking_recv().expect("a reply").expect("a result");
+        let text = result.content[0].as_text().expect("text").text.clone();
+        let trailer = text.lines().last().unwrap_or_default();
+        assert!(
+            trailer.starts_with("[target exited (0x0) | process "),
+            "{text}"
+        );
+        assert!(trailer.ends_with(&format!("(PID {PID})]")), "{text}");
+
+        let (ack, acked) = oneshot::channel();
+        tx.send(Command::Shutdown { ack }).expect("the actor");
+        acked.blocking_recv().expect("a shutdown");
     }
 }
