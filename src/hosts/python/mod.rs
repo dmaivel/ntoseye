@@ -147,11 +147,16 @@ pub fn err(core: Error) -> PyErr {
         | Error::InvalidRange => ErrorKind::MemoryAccess,
         Error::TargetRunning(_) => ErrorKind::TargetRunning,
         Error::SymbolNotFound(_) => ErrorKind::SymbolNotFound,
-        // Only a user-mode minidump refuses so: point at what it does have.
+        // Only a user-mode target refuses so: point at what it does have.
         Error::KernelRequired => {
             return error(
                 ErrorKind::Ntoseye,
-                format!("{core}; Debugger.user_dump has its process and threads"),
+                format!(
+                    "{core}; on a user-mode minidump, Debugger.user_dump has its process \
+                     and threads; on a live process (dbgsrv), read its threads and \
+                     registers with Debugger.eval (\"@rip\", \"$tid\") and \
+                     Debugger.command (\"~\", \"r\", \"k\")"
+                ),
             );
         }
         _ => ErrorKind::Ntoseye,

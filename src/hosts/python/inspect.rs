@@ -18,7 +18,7 @@ use crate::session::effects::Effects;
 
 /// System-wide reports and helpers that decode an object at an address
 /// (`dbg.inspect`). The results are typed records. On a user-mode
-/// minidump, which has no kernel, only `version`, `time`, `triage`,
+/// minidump or live process, which has no kernel, only `version`, `time`, `triage`,
 /// `bugcheck`, `exception_record`, and `context_record` apply; the others
 /// raise `NtoseyeError`.
 #[pyclass(module = "ntoseye")]

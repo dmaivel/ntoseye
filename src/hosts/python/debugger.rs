@@ -35,14 +35,15 @@ fn namespace_owner(slf: &Bound<'_, Debugger>) -> Owner {
 impl Debugger {
     /// Kernel virtual memory, read through the page tables of the kernel. User
     /// addresses are not mapped here, so read them through `process.memory`.
-    /// On a user-mode minidump, the captured process's memory.
+    /// On a user-mode minidump, the captured process's memory, and on a live
+    /// process (`dbgsrv`), that process's memory.
     #[getter]
     fn memory(slf: &Bound<'_, Self>) -> Memory {
         Memory::new(namespace_owner(slf), Space::Kernel)
     }
 
     /// Guest-physical memory, without address translation. A user-mode
-    /// minidump has none, and its reads raise `NtoseyeError`.
+    /// minidump or live process has none, and its reads raise `NtoseyeError`.
     #[getter]
     fn physical(slf: &Bound<'_, Self>) -> Memory {
         Memory::new(namespace_owner(slf), Space::Physical)
@@ -50,30 +51,35 @@ impl Debugger {
 
     /// Kernel-scope symbols: `symbols["nt!KeBugCheckEx"]`, `nearest(addr)`,
     /// `search(query)`, and the symbol and source paths. On a user-mode
-    /// minidump, the symbols of the dump's modules.
+    /// minidump or live process, the symbols of the process's modules.
     #[getter]
     fn symbols(slf: &Bound<'_, Self>) -> Symbols {
         Symbols::new(namespace_owner(slf), Space::Kernel)
     }
 
     /// Kernel-scope PDB types: `types["_EPROCESS"].at(addr)`. On a user-mode
-    /// minidump, the types of the dump's modules' PDBs (`types["ntdll!_PEB"]`).
+    /// minidump or live process, the types of the process's modules' PDBs
+    /// (`types["ntdll!_PEB"]`).
     #[getter]
     fn types(slf: &Bound<'_, Self>) -> Types {
         Types::new(namespace_owner(slf), Space::Kernel)
     }
 
     /// Loaded kernel modules: `modules["nt"]`, iteration, `.at(address)`. On a
-    /// user-mode minidump, the modules the dump lists.
+    /// user-mode minidump, the modules the dump lists, and on a live process,
+    /// the modules its loader lists.
     #[getter]
     fn modules(slf: &Bound<'_, Self>) -> Modules {
         Modules::kernel(namespace_owner(slf))
     }
 
     /// The process, threads, and exception a user-mode minidump captured,
-    /// or `None` on a kernel target. A user-mode minidump has no kernel, so
-    /// `processes`, `threads`, `cpus`, `drivers`, `physical`, and the
-    /// kernel's `inspect` reports raise `NtoseyeError` on it.
+    /// or `None` on a kernel target and on a live process (`dbgsrv`), whose
+    /// threads and registers `eval("@rip")`, `eval("$tid")`, and
+    /// `command("~")`, `command("r")`, and `command("k")` read. A user-mode
+    /// minidump or live process has no kernel, so `processes`, `threads`,
+    /// `cpus`, `drivers`, `physical`, and the kernel's `inspect` reports raise
+    /// `NtoseyeError` on it.
     #[getter]
     fn user_dump(slf: &Bound<'_, Self>) -> PyResult<Option<UserDump>> {
         let owner = namespace_owner(slf);

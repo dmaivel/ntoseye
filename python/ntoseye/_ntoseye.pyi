@@ -3369,13 +3369,15 @@ class Debugger:
         """
         Kernel virtual memory, read through the page tables of the kernel. User
         addresses are not mapped here, so read them through `process.memory`.
-        On a user-mode minidump, the captured process's memory.
+        On a user-mode minidump, the captured process's memory, and on a live
+        process (`dbgsrv`), that process's memory.
         """
     @property
     def modules(self, /) -> Modules:
         """
         Loaded kernel modules: `modules["nt"]`, iteration, `.at(address)`. On a
-        user-mode minidump, the modules the dump lists.
+        user-mode minidump, the modules the dump lists, and on a live process,
+        the modules its loader lists.
         """
     def notices(self, /) -> list[Notice]:
         """
@@ -3396,7 +3398,7 @@ class Debugger:
     def physical(self, /) -> Memory:
         """
         Guest-physical memory, without address translation. A user-mode
-        minidump has none, and its reads raise `NtoseyeError`.
+        minidump or live process has none, and its reads raise `NtoseyeError`.
         """
     @property
     def processes(self, /) -> Processes:
@@ -3428,6 +3430,10 @@ class Debugger:
         never patches the code. The .vtl 1 memory view accepts only g without an
         address, which leaves the view before it resumes the VM. To stop in VTL1,
         use `ba e1`.
+
+        On a live user-mode process, g continues an exception with its `sx`
+        handling status, as cdb does: an access violation goes on not handled,
+        to the process's own handlers.
         """
     @property
     def secure_kernel(self, /) -> SecureKernel:
@@ -3491,7 +3497,7 @@ class Debugger:
         """
         Kernel-scope symbols: `symbols["nt!KeBugCheckEx"]`, `nearest(addr)`,
         `search(query)`, and the symbol and source paths. On a user-mode
-        minidump, the symbols of the dump's modules.
+        minidump or live process, the symbols of the process's modules.
         """
     @property
     def threads(self, /) -> Threads:
@@ -3506,15 +3512,19 @@ class Debugger:
     def types(self, /) -> Types:
         """
         Kernel-scope PDB types: `types["_EPROCESS"].at(addr)`. On a user-mode
-        minidump, the types of the dump's modules' PDBs (`types["ntdll!_PEB"]`).
+        minidump or live process, the types of the process's modules' PDBs
+        (`types["ntdll!_PEB"]`).
         """
     @property
     def user_dump(self, /) -> UserDump | None:
         """
         The process, threads, and exception a user-mode minidump captured,
-        or `None` on a kernel target. A user-mode minidump has no kernel, so
-        `processes`, `threads`, `cpus`, `drivers`, `physical`, and the
-        kernel's `inspect` reports raise `NtoseyeError` on it.
+        or `None` on a kernel target and on a live process (`dbgsrv`), whose
+        threads and registers `eval("@rip")`, `eval("$tid")`, and
+        `command("~")`, `command("r")`, and `command("k")` read. A user-mode
+        minidump or live process has no kernel, so `processes`, `threads`,
+        `cpus`, `drivers`, `physical`, and the kernel's `inspect` reports raise
+        `NtoseyeError` on it.
         """
     def wait(self, /, timeout: float | None = None) -> Stop | None:
         """
@@ -5463,9 +5473,10 @@ class Exceptions:
         """
     def reset(self, /) -> None:
         """
-        Remove all configured policies and module load and unload filters, so
-        ordinary exceptions break by default and module loads and unloads do not
-        stop (`sxr`).
+        Return the exception policies to the target's defaults and remove the
+        module load and unload filters, so module loads and unloads do not stop
+        (`sxr`). Ordinary exceptions then break at their first chance, or on a
+        live user-mode process follow cdb's defaults.
         """
     def set(self, /, code: int | str, *, mode: Literal["break", "second_chance", "notify", "ignore"] | None = None, command: str | None = None, disposition: Literal["break", "handled", "not_handled"] | None = None) -> ExceptionPolicy:
         """
@@ -8336,7 +8347,7 @@ class Inspect:
     """
     System-wide reports and helpers that decode an object at an address
     (`dbg.inspect`). The results are typed records. On a user-mode
-    minidump, which has no kernel, only `version`, `time`, `triage`,
+    minidump or live process, which has no kernel, only `version`, `time`, `triage`,
     `bugcheck`, `exception_record`, and `context_record` apply; the others
     raise `NtoseyeError`.
     """
