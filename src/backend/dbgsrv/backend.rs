@@ -502,7 +502,8 @@ impl DbgsrvBackend {
         self.modify_thread_context(handle, |registers| {
             self.arch
                 .debug_registers()
-                .arm(&self.register_map, registers, slot, watch)
+                .arm(&self.register_map, registers, slot, watch)?;
+            self.localize_enables(registers)
         })
     }
 
@@ -518,6 +519,39 @@ impl DbgsrvBackend {
             }
         }
         first_error.map_or(Ok(()), Err)
+    }
+
+    /// Program every armed slot into every thread again before a run: a
+    /// thread's debug registers need not stay as armed, since a register
+    /// write from a `CONTEXT` read before the slot was armed clears them, as
+    /// does the loader's `NtContinue` to the initial thread's start context.
+    fn rearm_hardware(&self) {
+        if self.hardware.is_empty() {
+            return;
+        }
+        let debug_registers = self.arch.debug_registers();
+        for thread in &self.threads {
+            let _ = self.modify_thread_context(thread.handle.value(), |registers| {
+                for (&slot, &watch) in &self.hardware {
+                    debug_registers.arm(&self.register_map, registers, slot, Some(watch))?;
+                }
+                self.localize_enables(registers)
+            });
+        }
+    }
+
+    /// Windows keeps only the local enables (`Ln`) of the `DR7` a user-mode
+    /// context sets, dropping the global ones (`Gn`) the shared encoding uses
+    /// and, with them, the slots' addresses: enable each such slot locally.
+    fn localize_enables(&self, registers: &mut [u8]) -> Result<()> {
+        if self.arch != Arch::Amd64 {
+            return Ok(());
+        }
+        const GLOBAL_ENABLES: u64 = 0b1010_1010;
+        let dr7 = self.register_map.read_u64("dr7", registers)?;
+        let local = (dr7 & GLOBAL_ENABLES) >> 1;
+        self.register_map
+            .write_u64("dr7", registers, (dr7 & !GLOBAL_ENABLES) | local)
     }
 
     /// Set or clear the architecture's single-step flag on `handle` without
@@ -546,6 +580,7 @@ impl DbgsrvBackend {
 
     fn resume_with(&mut self, status: u32) -> Result<()> {
         self.require_alive()?;
+        self.rearm_hardware();
         self.client.server().continue_event(status)?;
         self.running = true;
         self.stop = None;

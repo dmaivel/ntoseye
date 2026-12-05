@@ -1640,7 +1640,11 @@ fn a_data_watchpoint_is_programmed_into_every_thread_and_cleared_on_exit() {
         let (thread, context) = &contexts[0];
         assert_eq!(*thread, THREAD);
         assert_eq!(dr(context, "dr0"), ADDRESS);
-        assert_ne!(dr(context, "dr7") & 0b11, 0, "slot 0 enabled");
+        assert_eq!(
+            dr(context, "dr7") & 0b11,
+            0b01,
+            "slot 0 enabled locally: Windows drops a user context's global enables"
+        );
     }
 
     assert!(
