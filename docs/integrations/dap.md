@@ -134,12 +134,12 @@ dap.configurations.c = {
 | --- | --- |
 | `backend` | `kd` (default), `kdnet`, `gdb`, `dbgsrv`, or `memory`. |
 | `connect` | KD socket path, KDNET listen address, GDB address, or a dbgsrv endpoint (`tcp:server=<host>,port=<port>` or `npipe:[server=<host>,]pipe=<name>`, with optional `,password=<secret>`). |
-| `process` | For `dbgsrv` only: the process id to debug. Exactly one of `process` and `create` is required. |
-| `create` | For `dbgsrv` only: the command line of a process to start under the debugger. Exactly one of `process` and `create` is required. |
+| `pid` | For `dbgsrv` only: the id of the running process to debug. Exactly one of `pid` and `create` is required. |
+| `create` | For `dbgsrv` only: the command line of a process to start under the debugger. Exactly one of `pid` and `create` is required. |
 | `kdnetKey` | KDNET encryption key (four base-36 components). |
 | `kdHandshakeTimeout` | Optional positive integer seconds for the initial KD/KDNET handshake, for `kd` and `kdnet` only. Overrides `NTOSEYE_KD_TIMEOUT`; when omitted, uses the environment variable or the default of 8 seconds. |
 | `memorySource` | `auto`, `host`, or `kd`, for KD and KDNET only. When omitted, the adapter's `--memory-source` applies, `auto` without one. |
-| `dump` | Opens a crash dump or a [user-mode minidump](#user-mode-minidumps) instead of attaching to a live VM, and has priority over the other live options. Combining it with `kdHandshakeTimeout`, `process`, or `create` is rejected. |
+| `dump` | Opens a crash dump or a [user-mode minidump](#user-mode-minidumps) instead of attaching to a live VM, and has priority over the other live options. Combining it with `kdHandshakeTimeout`, `pid`, or `create` is rejected. |
 | `symbolPath` | Directories or symbol servers to add to the end of the symbol path, in {command}`.sympath` syntax. |
 | `sourcePath` | Source-path mappings to add to the end of the source path, in {command}`.srcpath` syntax. |
 

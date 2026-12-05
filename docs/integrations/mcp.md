@@ -10,7 +10,7 @@ If the agent's harness keeps a Python kernel alive between calls, such as oh-my-
 | --- | --- |
 | `command` | Runs one REPL line and returns its text with a `[target ...]` trailer. A `;` separates commands, and {command}`help` lists them. The arguments are `line` and `timeout_ms` (default 10 s, maximum 5 min). |
 | `output` | Reads more of a long `command` result: the lines from `offset`, or only the lines that contain `filter`, at most `limit` of them (at least 1) and a page's worth. The arguments are `id`, `offset`, `limit`, and `filter`. |
-| `open` / `close` | `open` attaches to a target using `backend`, `connect`, and, for `kdnet`, `key`. For `kd` and `kdnet`, it also accepts `kd_handshake_timeout` in seconds. For a live user-mode process, use `backend: dbgsrv` with a `tcp:server=<host>,port=<port>` or `npipe:[server=<host>,]pipe=<name>` endpoint (optional `,password=<secret>`) as `connect` and exactly one of `process` (a pid) and `create` (a command line). For a crash dump or a [user-mode minidump](#user-mode-minidumps), use `backend: dump` with the dump path as `connect`. `close` releases the target. The server holds one session at a time. |
+| `open` / `close` | `open` attaches to a target using `backend`, `connect`, and, for `kdnet`, `key`. For `kd` and `kdnet`, it also accepts `kd_handshake_timeout` in seconds. For a live user-mode process, use `backend: dbgsrv` with a `tcp:server=<host>,port=<port>` or `npipe:[server=<host>,]pipe=<name>` endpoint (optional `,password=<secret>`) as `connect` and exactly one of `pid` and `create` (a command line). For a crash dump or a [user-mode minidump](#user-mode-minidumps), use `backend: dump` with the dump path as `connect`. `close` releases the target. The server holds one session at a time. |
 
 ## Run control
 
@@ -88,7 +88,7 @@ When a backtrace goes through a module whose PDB is not in the cache yet, ntosey
 
 ## Target at server start
 
-The server reads `--backend`, `--connect`, `--kdnet-key`, `--process`, `--create`, and `--dump` to attach at launch, so you must set up the VM and its debug transport the same way as for the REPL. For more information, refer to [Choosing a backend](../setup/backends.md). Without these options, the server starts with no target, and the client attaches with `open`.
+The server reads `--backend`, `--connect`, `--kdnet-key`, `--pid`, `--create`, and `--dump` to attach at launch, so you must set up the VM and its debug transport the same way as for the REPL. For more information, refer to [Choosing a backend](../setup/backends.md). Without these options, the server starts with no target, and the client attaches with `open`.
 
 The guest runs freely between calls. When a breakpoint on a shared page stops the wrong process, ntoseye absorbs the hit in the background and lets the guest continue, so the guest does not stay frozen.
 
@@ -159,12 +159,12 @@ For KDNET, use `["mcp", "--backend", "kdnet", "--kdnet-key", "1.2.3.4"]`. To for
 
 The `open` tool accepts the same backend, connect, and key values. Its optional `kd_handshake_timeout` is a positive integer number of seconds for the initial KD/KDNET handshake, for example `{"backend": "kd", "kd_handshake_timeout": 30}`. It is only valid for `kd` and `kdnet`; `gdb`, `memory`, `dbgsrv`, and `dump` reject it. An explicit value overrides `NTOSEYE_KD_TIMEOUT`; when omitted, the environment variable still applies, with a default of 8 seconds. This is separate from the `command` tool's `timeout_ms`.
 
-`dbgsrv` opens a live user-mode process, so it takes `process` (the pid to attach to) or `create` (the command line to start under the debugger), exactly one of them, and rejects `key`, `kd_handshake_timeout`, and `memory_source`. The other backends reject `process` and `create`.
+`dbgsrv` opens a live user-mode process, so it takes `pid` (the id of the process to attach to) or `create` (the command line to start under the debugger), exactly one of them, and rejects `key`, `kd_handshake_timeout`, and `memory_source`. The other backends reject `pid` and `create`.
 
 Like a VM, a process that `open` attaches to keeps running, and {command}`break` stops it. A process that `create` starts is held at its first debug event instead, before any of its own code runs, so the agent can set breakpoints before {command}`g`. For more information, refer to [Live user-mode processes](#live-user-mode-processes).
 
 ```json
-{"backend": "dbgsrv", "connect": "tcp:server=devbox,port=5005", "process": 4321}
+{"backend": "dbgsrv", "connect": "tcp:server=devbox,port=5005", "pid": 4321}
 ```
 
 For a startup attach, use `--kd-handshake-timeout 30` with the CLI target options. If the server starts without a target, set `kd_handshake_timeout` in `open` instead. The server tells the agent to ask the user how the VM is exposed instead of guessing.

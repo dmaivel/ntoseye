@@ -867,7 +867,7 @@ fn target_spec(
         if args.get("kdHandshakeTimeout").is_some() {
             return Err("dump does not use 'kdHandshakeTimeout'".to_string());
         }
-        for name in ["process", "create"] {
+        for name in ["pid", "create"] {
             if args.get(name).is_some() {
                 return Err(format!("dump does not use '{name}'"));
             }
@@ -896,16 +896,16 @@ fn target_spec(
         }
         let connect = arg_str(args, "connect")
             .ok_or_else(|| "dbgsrv requires 'connect' (the endpoint)".to_string())?;
-        let process = args
-            .get("process")
+        let pid = args
+            .get("pid")
             .map(|pid| {
                 pid.as_u64()
                     .and_then(|pid| u32::try_from(pid).ok())
-                    .ok_or_else(|| "'process' must be a process id".to_string())
+                    .ok_or_else(|| "'pid' must be a process id".to_string())
             })
             .transpose()?;
         let create = arg_str(args, "create");
-        let target = DbgsrvTarget::from_options(process, create).map_err(|error| match error {
+        let target = DbgsrvTarget::from_options(pid, create).map_err(|error| match error {
             Error::InvalidArgument(message) => message,
             other => other.to_string(),
         })?;
@@ -915,7 +915,7 @@ fn target_spec(
             other => other.to_string(),
         });
     }
-    for name in ["process", "create"] {
+    for name in ["pid", "create"] {
         if args.get(name).is_some() {
             return Err(format!("'{name}' is only valid for dbgsrv"));
         }

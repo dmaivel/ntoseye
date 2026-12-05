@@ -74,24 +74,24 @@ struct BackendThread {
 /// What the debugger is attached to: an existing process, or one it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DbgsrvTarget {
-    /// `--process <pid>`: attach to a running process.
+    /// `--pid <pid>`: attach to a running process.
     Attach { pid: u32 },
     /// `--create <command line>`: start a process under the debugger.
     Create { command_line: String },
 }
 
 impl DbgsrvTarget {
-    /// Resolve the mutually exclusive `(process, create)` options shared by
+    /// Resolve the mutually exclusive `(pid, create)` options shared by
     /// the CLI, MCP, DAP, and Python SDK hosts.
-    pub fn from_options(process: Option<u32>, create: Option<String>) -> Result<Self> {
-        match (process, create) {
+    pub fn from_options(pid: Option<u32>, create: Option<String>) -> Result<Self> {
+        match (pid, create) {
             (Some(pid), None) => Ok(Self::Attach { pid }),
             (None, Some(command_line)) => Ok(Self::Create { command_line }),
             (None, None) => Err(Error::InvalidArgument(
-                "dbgsrv requires exactly one of 'process' and 'create'".to_string(),
+                "dbgsrv requires exactly one of 'pid' and 'create'".to_string(),
             )),
             (Some(_), Some(_)) => Err(Error::InvalidArgument(
-                "'process' and 'create' are mutually exclusive".to_string(),
+                "'pid' and 'create' are mutually exclusive".to_string(),
             )),
         }
     }

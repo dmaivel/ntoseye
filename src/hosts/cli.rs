@@ -94,12 +94,13 @@ struct TargetOptions {
     #[arg(long, global = true)]
     connect: Option<String>,
 
-    /// The process to debug over the dbgsrv backend, by process id
+    /// The id of a running process to debug over the dbgsrv backend, which
+    /// it selects when --backend is not given
     #[arg(long, global = true, value_name = "PID")]
-    process: Option<u32>,
+    pid: Option<u32>,
 
     /// The command line of a process to start under the debugger over the
-    /// dbgsrv backend
+    /// dbgsrv backend, which it selects when --backend is not given
     #[arg(long, global = true, value_name = "COMMAND")]
     create: Option<String>,
 
@@ -478,21 +479,22 @@ fn run(cli: Cli) -> Result<i32> {
         return Ok(0);
     }
 
-    let backend = args.backend.unwrap_or(Backend::Kd);
+    let names_process = args.pid.is_some() || args.create.is_some();
+    let backend = target_backend(&args);
     if backend != Backend::KdNet && args.kdnet_key.is_some() {
         return Err(Error::DebugInfo(
             "--kdnet-key is only valid with --backend kdnet".to_string(),
         ));
     }
-    if backend != Backend::DbgSrv && (args.process.is_some() || args.create.is_some()) {
+    if backend != Backend::DbgSrv && names_process {
         return Err(Error::DebugInfo(
-            "--process and --create are only valid with --backend dbgsrv".to_string(),
+            "--pid and --create are only valid with --backend dbgsrv".to_string(),
         ));
     }
     if backend == Backend::DbgSrv {
-        if args.process.is_some() == args.create.is_some() {
+        if args.pid.is_some() == args.create.is_some() {
             return Err(Error::DebugInfo(
-                "--backend dbgsrv needs exactly one of --process <pid> and --create <command>"
+                "--backend dbgsrv needs exactly one of --pid <pid> and --create <command>"
                     .to_string(),
             ));
         }
@@ -653,10 +655,21 @@ fn run(cli: Cli) -> Result<i32> {
     result.map(|()| i32::from(batch && diagnostics::errors_reported() != errors))
 }
 
+/// The backend the options name: `--backend`, else dbgsrv for a process to
+/// attach to or start (only a process server debugs one), else KD.
+fn target_backend(args: &TargetOptions) -> Backend {
+    args.backend
+        .unwrap_or(if args.pid.is_some() || args.create.is_some() {
+            Backend::DbgSrv
+        } else {
+            Backend::Kd
+        })
+}
+
 fn live_spec(args: &TargetOptions, backend: Backend) -> TargetSpec {
     if backend == Backend::DbgSrv {
-        // Exactly one of --process and --create was validated above.
-        let target = DbgsrvTarget::from_options(args.process, args.create.clone())
+        // Exactly one of --pid and --create was validated above.
+        let target = DbgsrvTarget::from_options(args.pid, args.create.clone())
             .expect("dbgsrv target validated above");
         return TargetSpec::Dbgsrv {
             connect: args.connect.clone().unwrap_or_default(),
@@ -688,10 +701,12 @@ fn server_startup_spec(
     // Naming a backend is the operator saying what to attach to, so it
     // attaches, at the same default endpoint the REPL would use. KDNET is the
     // exception: its key is not guessable. Without `--backend` the default is
-    // KD, which must not grab a socket nobody asked about.
+    // KD, which must not grab a socket nobody asked about; `--pid` or
+    // `--create` names a dbgsrv target, which is asked for.
     if args.connect.is_some()
         || (args.backend.is_some() && backend != Backend::KdNet)
         || (backend == Backend::KdNet && args.kdnet_key.is_some())
+        || backend == Backend::DbgSrv
     {
         return Ok(Some(live_spec(args, backend)));
     }
@@ -720,7 +735,7 @@ mod tests {
 
     #[cfg(any(feature = "mcp", feature = "dap"))]
     use super::server_startup_spec;
-    use super::{Cli, live_spec, parse_cli};
+    use super::{Cli, live_spec, parse_cli, target_backend};
     use crate::backend::kd::KdMemorySource;
     use crate::{Backend, TargetSpec};
 
@@ -824,16 +839,53 @@ mod tests {
                         .map(Into::into),
                 )
                 .unwrap();
-                let error = server_startup_spec(
-                    command,
-                    "",
-                    &cli.target,
-                    cli.target.backend.unwrap_or(Backend::Kd),
-                )
-                .unwrap_err();
+                let error =
+                    server_startup_spec(command, "", &cli.target, target_backend(&cli.target))
+                        .unwrap_err();
                 assert!(error.to_string().contains("requires a startup target"));
             }
         }
+    }
+
+    /// `--pid` or `--create` alone selects dbgsrv, an explicit `--backend`
+    /// wins, and with neither the default stays KD. A server started with
+    /// one opens that process instead of waiting for its client.
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn a_named_process_selects_the_dbgsrv_backend() {
+        use crate::backend::dbgsrv::DbgsrvTarget;
+
+        let backend = |args: &[&str]| {
+            let cli = parse_cli(["ntoseye"].iter().chain(args).map(Into::into)).unwrap();
+            target_backend(&cli.target)
+        };
+        assert_eq!(backend(&["--pid", "1234"]), Backend::DbgSrv);
+        assert_eq!(backend(&["--create", "notepad.exe"]), Backend::DbgSrv);
+        assert_eq!(backend(&["--backend", "kd", "--pid", "1234"]), Backend::Kd);
+        assert_eq!(backend(&[]), Backend::Kd);
+
+        let cli = parse_cli(
+            [
+                "ntoseye",
+                "--pid",
+                "1234",
+                "--connect",
+                "tcp:server=h,port=5005",
+            ]
+            .map(Into::into),
+        )
+        .unwrap();
+        let spec = server_startup_spec("mcp", "", &cli.target, target_backend(&cli.target));
+        assert!(
+            matches!(
+                spec,
+                Ok(Some(TargetSpec::Dbgsrv {
+                    target: DbgsrvTarget::Attach { pid: 1234 },
+                    ..
+                }))
+            ),
+            "{spec:?}"
+        );
     }
 
     #[test]

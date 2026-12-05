@@ -215,14 +215,14 @@ pub fn plain_dict<'py, T: ToValue>(py: Python<'py>, value: &T) -> PyResult<Plain
 /// `kd_handshake_timeout` is keyword-only: positive integer seconds for the
 /// initial KD/KDNET handshake. It overrides `NTOSEYE_KD_TIMEOUT`; `None` uses
 /// the environment variable or the 8-second default. Other backends reject it.
-/// `process` and `create` are the dbgsrv backend's target: the process id to
+/// `pid` and `create` are the dbgsrv backend's target: the process id to
 /// attach to, or the command line to start under the debugger, exactly one of
 /// them, and neither for any other backend.
 ///
 /// For kd/kdnet/gdb, the function takes an instance lock for the target before
 /// it makes the backend, so a second live attach to the same target fails
 /// immediately without interfering with the handshake that the first session
-/// owns. A dbgsrv `process` attach takes one for that process on that server.
+/// owns. A dbgsrv `pid` attach takes one for that process on that server.
 /// The memory and dmp backends are passive.
 #[pyfunction]
 #[pyo3(signature = (
@@ -232,7 +232,7 @@ pub fn plain_dict<'py, T: ToValue>(py: Python<'py>, value: &T) -> PyResult<Plain
     memory_source=KdMemorySource::Auto,
     *,
     kd_handshake_timeout: "int | None" = None,
-    process: "int | None" = None,
+    pid: "int | None" = None,
     create: "str | None" = None,
 ))]
 fn attach(
@@ -242,7 +242,7 @@ fn attach(
     key: Option<&str>,
     memory_source: KdMemorySource,
     #[pyo3(from_py_with = handshake_timeout_arg)] kd_handshake_timeout: Option<u64>,
-    process: Option<u32>,
+    pid: Option<u32>,
     create: Option<&str>,
 ) -> PyResult<Debugger> {
     let spec = match backend.0 {
@@ -266,16 +266,16 @@ fn attach(
                 )
             })?;
             let target =
-                DbgsrvTarget::from_options(process, create.map(str::to_string)).map_err(err)?;
+                DbgsrvTarget::from_options(pid, create.map(str::to_string)).map_err(err)?;
             TargetSpec::Dbgsrv {
                 connect: connect.to_string(),
                 target,
             }
         }
         Some(backend) => {
-            if process.is_some() {
+            if pid.is_some() {
                 return Err(PyValueError::new_err(
-                    "process is only valid for the dbgsrv backend",
+                    "pid is only valid for the dbgsrv backend",
                 ));
             }
             if create.is_some() {
@@ -297,9 +297,9 @@ fn attach(
                     "kd_handshake_timeout is only valid for kd and kdnet backends",
                 ));
             }
-            if process.is_some() || create.is_some() {
+            if pid.is_some() || create.is_some() {
                 return Err(PyValueError::new_err(
-                    "process and create are only valid for the dbgsrv backend",
+                    "pid and create are only valid for the dbgsrv backend",
                 ));
             }
             let path = connect.ok_or_else(|| {

@@ -26,11 +26,12 @@ machine, then connect to it from any host ntoseye runs on:
 
 ```text
 dbgsrv -t tcp:port=5005
-ntoseye --backend dbgsrv --connect tcp:server=WINDOWS-HOST,port=5005 --process 1234
+ntoseye --backend dbgsrv --connect tcp:server=WINDOWS-HOST,port=5005 --pid 1234
 ```
 
 To start the process under the debugger instead of attaching, replace
-`--process 1234` with `--create "notepad.exe"`. The server is a 64-bit
+`--pid 1234` with `--create "notepad.exe"`. Either option selects the dbgsrv
+backend, so `--backend dbgsrv` may be left out. The server is a 64-bit
 `dbgsrv.exe`; AMD64 and ARM64 targets are supported over `tcp`
 (`tcp:server=<host>,port=<port>`) and Windows named pipes
 (`npipe:server=<host>,pipe=<name>`, or `npipe:pipe=<name>` for the local

@@ -23719,7 +23719,7 @@ def _cli_main() -> int:
     the full session, and custom commands get the GIL again while they run.
     """
 
-def attach(backend: Literal["kd", "kdnet", "gdb", "dbgsrv", "memory", "dmp"] = ..., connect: str | None = None, key: str | None = None, memory_source: Literal["auto", "host", "kd"] = ..., *, kd_handshake_timeout: "int | None" = None, process: "int | None" = None, create: "str | None" = None) -> Debugger:
+def attach(backend: Literal["kd", "kdnet", "gdb", "dbgsrv", "memory", "dmp"] = ..., connect: str | None = None, key: str | None = None, memory_source: Literal["auto", "host", "kd"] = ..., *, kd_handshake_timeout: "int | None" = None, pid: "int | None" = None, create: "str | None" = None) -> Debugger:
     """
     Attach to a guest and return a `Debugger`.
 
@@ -23736,14 +23736,14 @@ def attach(backend: Literal["kd", "kdnet", "gdb", "dbgsrv", "memory", "dmp"] = .
     `kd_handshake_timeout` is keyword-only: positive integer seconds for the
     initial KD/KDNET handshake. It overrides `NTOSEYE_KD_TIMEOUT`; `None` uses
     the environment variable or the 8-second default. Other backends reject it.
-    `process` and `create` are the dbgsrv backend's target: the process id to
+    `pid` and `create` are the dbgsrv backend's target: the process id to
     attach to, or the command line to start under the debugger, exactly one of
     them, and neither for any other backend.
 
     For kd/kdnet/gdb, the function takes an instance lock for the target before
     it makes the backend, so a second live attach to the same target fails
     immediately without interfering with the handshake that the first session
-    owns. A dbgsrv `process` attach takes one for that process on that server.
+    owns. A dbgsrv `pid` attach takes one for that process on that server.
     The memory and dmp backends are passive.
     """
 

@@ -397,11 +397,11 @@ struct OpenArgs {
     memory_source: Option<MemorySourceArg>,
     #[schemars(
         range(min = 1),
-        description = "The process to debug over dbgsrv, by process id. It keeps running once attached; 'break' stops it. Exactly one of 'process' and 'create' is required for dbgsrv, and neither is valid for any other backend."
+        description = "The id of a running process to debug over dbgsrv. It keeps running once attached; 'break' stops it. Exactly one of 'pid' and 'create' is required for dbgsrv, and neither is valid for any other backend."
     )]
-    process: Option<u32>,
+    pid: Option<u32>,
     #[schemars(
-        description = "A command line to start under the debugger over dbgsrv. The process is held at its first debug event, before its own code runs, so breakpoints can be set before 'g'. Exactly one of 'process' and 'create' is required for dbgsrv, and neither is valid for any other backend."
+        description = "A command line to start under the debugger over dbgsrv. The process is held at its first debug event, before its own code runs, so breakpoints can be set before 'g'. Exactly one of 'pid' and 'create' is required for dbgsrv, and neither is valid for any other backend."
     )]
     create: Option<String>,
 }
@@ -745,7 +745,7 @@ impl NtoseyeMcp {
     }
 
     #[tool(
-        description = "Attach to a target: a live Windows VM over kd/kdnet/gdb/memory, a live user-mode process behind a DbgRpc process server (backend=dbgsrv, connect=<endpoint>, and process=<pid> to attach, which leaves it running, or create=<command line> to start one, which is held at its creation so breakpoints can be set before `g`; kernel commands are refused), or a dump file (backend=dump, connect=<path>): a kernel crash dump, or a Windows user-mode minidump (one process's modules, threads, and memory, with no kernel; it never runs, so run control, breakpoints, and writes are refused, as are kernel commands). Must be called before other tools when the server was started without a target. Only one session can be active at a time. Returns {status:\"connected\", backend, connect, running, processors}; for a dbgsrv process {status, backend, connect, running, target, process, threads, thread (the selected one)}; for a user-mode minidump {status, backend, connect, running, target, process, threads, thread, exception (or null)} instead of processors.",
+        description = "Attach to a target: a live Windows VM over kd/kdnet/gdb/memory, a live user-mode process behind a DbgRpc process server (backend=dbgsrv, connect=<endpoint>, and pid=<pid> to attach, which leaves it running, or create=<command line> to start one, which is held at its creation so breakpoints can be set before `g`; kernel commands are refused), or a dump file (backend=dump, connect=<path>): a kernel crash dump, or a Windows user-mode minidump (one process's modules, threads, and memory, with no kernel; it never runs, so run control, breakpoints, and writes are refused, as are kernel commands). Must be called before other tools when the server was started without a target. Only one session can be active at a time. Returns {status:\"connected\", backend, connect, running, processors}; for a dbgsrv process {status, backend, connect, running, target, process, threads, thread (the selected one)}; for a user-mode minidump {status, backend, connect, running, target, process, threads, thread, exception (or null)} instead of processors.",
         annotations(
             title = "Attach to a target",
             read_only_hint = false,
@@ -1166,7 +1166,7 @@ impl NtoseyeMcp {
             key,
             kd_handshake_timeout,
             memory_source,
-            process,
+            pid,
             create,
         } = args;
         let spec = match backend {
@@ -1180,8 +1180,8 @@ impl NtoseyeMcp {
                 if memory_source.is_some() {
                     return Err(invalid_params("dump does not use 'memory_source'"));
                 }
-                if process.is_some() {
-                    return Err(invalid_params("dump does not use 'process'"));
+                if pid.is_some() {
+                    return Err(invalid_params("dump does not use 'pid'"));
                 }
                 if create.is_some() {
                     return Err(invalid_params("dump does not use 'create'"));
@@ -1202,7 +1202,7 @@ impl NtoseyeMcp {
                 }
                 let connect = connect
                     .ok_or_else(|| invalid_params("dbgsrv requires 'connect' (the endpoint)"))?;
-                let target = DbgsrvTarget::from_options(process, create).map_err(|err| {
+                let target = DbgsrvTarget::from_options(pid, create).map_err(|err| {
                     invalid_params(match err {
                         Error::InvalidArgument(message) => message,
                         other => other.to_string(),
@@ -1211,8 +1211,8 @@ impl NtoseyeMcp {
                 TargetSpec::Dbgsrv { connect, target }
             }
             live => {
-                if process.is_some() {
-                    return Err(invalid_params("'process' is only valid for dbgsrv"));
+                if pid.is_some() {
+                    return Err(invalid_params("'pid' is only valid for dbgsrv"));
                 }
                 if create.is_some() {
                     return Err(invalid_params("'create' is only valid for dbgsrv"));
@@ -1418,7 +1418,7 @@ mod tests {
                 key: key.map(str::to_string),
                 kd_handshake_timeout: None,
                 memory_source: None,
-                process: None,
+                pid: None,
                 create: None,
             })
         };
@@ -1460,7 +1460,7 @@ mod tests {
             key: None,
             kd_handshake_timeout: None,
             memory_source: None,
-            process: None,
+            pid: None,
             create: None,
         }))
     }
@@ -1514,7 +1514,7 @@ mod tests {
                 key: None,
                 kd_handshake_timeout: None,
                 memory_source: None,
-                process: None,
+                pid: None,
                 create: None,
             }))
             .await
@@ -1528,16 +1528,16 @@ mod tests {
                 key: None,
                 kd_handshake_timeout: None,
                 memory_source: None,
-                process: None,
+                pid: None,
                 create: None,
             }))
             .await
             .unwrap_err();
         assert!(err.message.contains("does not use"), "{err:?}");
 
-        // A process is what the process server debugs: one of --process and
+        // A process is what the process server debugs: one of --pid and
         // --create, never both and never neither.
-        for (process, create, expected) in [
+        for (pid, create, expected) in [
             (Some(42), None, None),
             (None, Some("notepad.exe".to_string()), None),
             (None, None, Some("exactly one")),
@@ -1553,7 +1553,7 @@ mod tests {
                 key: None,
                 kd_handshake_timeout: None,
                 memory_source: None,
-                process,
+                pid,
                 create,
             });
             match expected {
@@ -1573,7 +1573,7 @@ mod tests {
                     key: None,
                     kd_handshake_timeout: None,
                     memory_source: None,
-                    process: Some(42),
+                    pid: Some(42),
                     create: None,
                 })
                 .expect_err("a refused process argument");
@@ -1587,7 +1587,7 @@ mod tests {
                 key: None,
                 kd_handshake_timeout: None,
                 memory_source: None,
-                process: None,
+                pid: None,
                 create: None,
             }))
             .await
