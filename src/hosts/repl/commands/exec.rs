@@ -63,6 +63,10 @@ fn walk_address(
 /// never patches the code. The .vtl 1 memory view accepts only g without an
 /// address, which leaves the view before it resumes the VM. To stop in VTL1,
 /// use `ba e1`.
+///
+/// On a live user-mode process, g continues an exception with its `sx`
+/// handling status, as cdb does: an access violation goes on not handled,
+/// to the process's own handlers.
 #[command(
     names = ["g", "continue"],
     category = "execution and stack",
@@ -76,7 +80,7 @@ fn go(
     #[arg(parse = run_address)] address: Option<VirtAddr>,
     #[arg(sdk, default = None)] disposition: Option<ContinueDisposition>,
 ) -> Result<Motion> {
-    let disposition = disposition.unwrap_or(ContinueDisposition::Handled);
+    let disposition = disposition.unwrap_or_else(|| session.go_disposition());
     let Some(address) = address else {
         return Ok(Motion::Continue { disposition });
     };

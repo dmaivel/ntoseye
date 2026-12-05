@@ -101,6 +101,12 @@ impl Server {
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        // A user target's ids are its thread list: reading each thread's
+        // registers for a label nobody shows would cost a round trip apiece.
+        if let Some(threads) = session.user_thread_list() {
+            self.set_threads(threads.into_iter().map(|thread| thread.id).collect());
+            return;
+        }
         let ids: Vec<String> = match thread_table(session) {
             Ok(threads) => threads.into_iter().map(|(id, _)| id).collect(),
             Err(_) => vec![session.current_thread.clone()],
@@ -110,16 +116,12 @@ impl Server {
 
     /// Install the thread list, announcing additions and removals.
     fn set_threads(&mut self, ids: Vec<String>) {
-        let threads = match self
-            .session
-            .as_ref()
-            .and_then(|session| session.target.user_dump_info())
-        {
-            Some(info) => dap_threads(ids, |id| {
-                info.thread_for_backend_id(id).map(|thread| thread.tid)
-            }),
-            None => dap_threads(ids, |_| None),
-        };
+        let threads = dap_threads(ids, |id| {
+            self.session
+                .as_ref()?
+                .target
+                .user_thread_tid_for_backend_id(id)
+        });
         if threads == self.threads {
             return;
         }

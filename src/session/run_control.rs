@@ -3,6 +3,7 @@
 
 use crate::backend::dbg_backend::{ContinueDisposition, DebugCapability, StopEvent};
 use crate::base::error::{Error, Result};
+use crate::nt::target::TargetKind;
 use crate::session::{ContinueOutcome, STATUS_BREAKPOINT, Session, StopResolution};
 
 /// How many noise stops [`Session::interrupt`] resumes past before surfacing
@@ -10,6 +11,24 @@ use crate::session::{ContinueOutcome, STATUS_BREAKPOINT, Session, StopResolution
 const INTERRUPT_MAX_RESUMES: usize = 8;
 
 impl Session {
+    /// How a plain `g` continues the event the target is held at: on a live
+    /// process, an exception not yet continued goes on with its handling
+    /// status (`sx`), as cdb's `g` does, so a first-chance access violation
+    /// goes to the process's handlers rather than faulting again. Any other
+    /// stop, and every stop of another target, continues handled.
+    pub fn go_disposition(&self) -> ContinueDisposition {
+        if self.target.kind() != TargetKind::UserLive {
+            return ContinueDisposition::Handled;
+        }
+        self.last_event
+            .as_ref()
+            .filter(|last| last.disposition.is_none())
+            .and_then(|last| last.stop.exception_code)
+            .map_or(ContinueDisposition::Handled, |code| {
+                self.exception_policies.handling_for(code)
+            })
+    }
+
     /// Break in and classify the stop, breaking in again past one that is
     /// resumed (a hit a filter declines), up to [`INTERRUPT_MAX_RESUMES`]
     /// times; the last try holds a declined hit as the pause, and a stop
@@ -70,6 +89,7 @@ impl Session {
                 | StopResolution::ModuleLoad { event, .. }
                 | StopResolution::ModuleUnload { event, .. }
                 | StopResolution::TargetReloaded { event, .. }
+                | StopResolution::ProcessExited { event, .. }
                 | StopResolution::Stopped { event, .. } => event,
                 StopResolution::Resumed | StopResolution::ModulesChanged => {
                     unreachable!("absorbed stop cannot be returned")

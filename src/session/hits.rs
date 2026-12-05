@@ -9,6 +9,7 @@ use crate::backend::dbg_backend::{
 use crate::base::env::Trace;
 use crate::base::error::{Error, Result};
 use crate::base::notice::Notice;
+use crate::base::ntstatus::STATUS_BREAKPOINT;
 use crate::nt::breakpoints::{
     BreakpointHitDisposition, BreakpointHitResult, BreakpointInfo, BreakpointManager, ThreadScope,
 };
@@ -337,7 +338,17 @@ pub fn hardware_breakpoint_hit(
     // them) reports no exception code either, so it has no such gate to pass.
     let debug_registers = arch.debug_registers();
     let exposed = debug_registers.exposed_in(register_map);
-    if exposed && event.exception_code != Some(STATUS_SINGLE_STEP) {
+    // Windows reports an ARM64 hardware breakpoint as a breakpoint
+    // exception (seen on Windows 11 ARM64 through dbgsrv), x86's as a
+    // single step.
+    let debug_exception = match arch.family() {
+        Family::X86 => event.exception_code == Some(STATUS_SINGLE_STEP),
+        Family::Arm => matches!(
+            event.exception_code,
+            Some(STATUS_SINGLE_STEP | STATUS_BREAKPOINT)
+        ),
+    };
+    if exposed && !debug_exception {
         return Ok(None);
     }
 
@@ -367,7 +378,8 @@ pub fn hardware_breakpoint_hit(
     let hit = debug_registers
         .fired_slot(register_map, &regs, pc, &armed)
         .and_then(|slot| breakpoints.hardware_breakpoint_for_slot(slot))
-        .cloned();
+        .cloned()
+        .or_else(|| sole_watchpoint_without_far(breakpoints, slots, event, pc, arch).cloned());
 
     let mut dirty = debug_registers.clear_status(register_map, &mut regs);
     if hit
@@ -382,6 +394,35 @@ pub fn hardware_breakpoint_hit(
     }
 
     Ok(hit)
+}
+
+/// The data watchpoint an ARM64 debug exception with no fault address
+/// reports: Windows' user-mode `CONTEXT` has no FAR, and reports a
+/// watchpoint as a breakpoint exception at the accessing instruction (the
+/// record's address is the program counter, where a `brk` leaves it four
+/// bytes past). With one data watchpoint armed, the hit is that one's; with
+/// several, which one fired is unknown and the stop stays a plain exception.
+fn sole_watchpoint_without_far<'a>(
+    breakpoints: &'a BreakpointManager,
+    slots: usize,
+    event: &StopEvent,
+    pc: u64,
+    arch: Arch,
+) -> Option<&'a BreakpointInfo> {
+    if arch.family() != Family::Arm
+        || event.exception_code != Some(STATUS_BREAKPOINT)
+        || event.exception_address != Some(pc)
+    {
+        return None;
+    }
+    let mut watches = (0..slots)
+        .filter_map(|slot| breakpoints.hardware_breakpoint_for_slot(slot))
+        .filter(|bp| {
+            bp.hardware
+                .is_some_and(|hw| hw.access != HwBreakpointAccess::Execute)
+        });
+    let watch = watches.next()?;
+    watches.next().is_none().then_some(watch)
 }
 
 /// The watchpoint whose hit a stop at `pc` reports with `watch`, the data
@@ -643,11 +684,13 @@ pub fn resolve_watchpoint_stop(
 }
 
 /// Rewind the reporting thread back onto the breakpoint address when it is
-/// parked one byte past one of ours.
+/// parked just past one of ours.
 ///
-/// An `int3` advances RIP by one when it executes, so a thread that hit a
-/// breakpoint the target does not own reports `addr + 1`; the breakpoint-hit
-/// check matches on the exact address, so this realignment must happen first.
+/// An `int3` advances RIP by one when it executes, and Windows' user-mode
+/// dispatch of an ARM64 `brk` steps past its four bytes, so a thread that hit
+/// a breakpoint the target does not own reports the address past it (see
+/// [`DebugBackend::pc_past_breakpoint`]); the breakpoint-hit check matches on
+/// the exact address, so this realignment must happen first.
 ///
 /// Only the thread that reported the stop is touched, and only for a
 /// breakpoint exception. Every other vCPU is frozen wherever it happened to
@@ -661,10 +704,8 @@ pub fn rewind_thread_off_breakpoint(
     breakpoints: &BreakpointManager,
     arch: Arch,
 ) {
-    // Only x86's `int3` leaves the program counter past the breakpoint.
-    match arch.family() {
-        Family::X86 => {}
-        Family::Arm => return,
+    if !backend.pc_past_breakpoint(arch) {
+        return;
     }
     let Ok(mut regs) = backend.read_registers() else {
         return;
@@ -691,4 +732,49 @@ pub fn rewind_thread_off_breakpoint(
         return;
     }
     let _ = backend.write_registers(&regs);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::base::types::VirtAddr;
+    use crate::nt::breakpoints::HardwareBreakpoint;
+
+    const PC: u64 = 0x7ff9_aa43_13a4;
+
+    fn watch(slot: usize) -> Option<HardwareBreakpoint> {
+        Some(HardwareBreakpoint {
+            access: HwBreakpointAccess::Write,
+            len: 8,
+            slot,
+        })
+    }
+
+    fn breakpoint_exception_at(address: u64) -> StopEvent {
+        StopEvent {
+            exception_code: Some(STATUS_BREAKPOINT),
+            exception_address: Some(address),
+            ..StopEvent::default()
+        }
+    }
+
+    /// Windows' ARM64 user mode reports a watchpoint as a breakpoint
+    /// exception at the accessing instruction with no fault address: the one
+    /// armed watchpoint is the hit, but not with two armed, nor for a `brk`
+    /// (whose program counter is past the record's address), nor on x86.
+    #[test]
+    fn an_arm64_watchpoint_without_a_fault_address_is_the_sole_armed_one() {
+        let mut manager = BreakpointManager::new();
+        manager.insert_for_test(0, VirtAddr(0x1000), true, watch(0));
+        let at_pc = breakpoint_exception_at(PC);
+
+        let hit = sole_watchpoint_without_far(&manager, 4, &at_pc, PC, Arch::Arm64);
+        assert_eq!(hit.map(|bp| bp.id), Some(0));
+        let brk = breakpoint_exception_at(PC - 4);
+        assert!(sole_watchpoint_without_far(&manager, 4, &brk, PC, Arch::Arm64).is_none());
+        assert!(sole_watchpoint_without_far(&manager, 4, &at_pc, PC, Arch::Amd64).is_none());
+
+        manager.insert_for_test(1, VirtAddr(0x2000), true, watch(1));
+        assert!(sole_watchpoint_without_far(&manager, 4, &at_pc, PC, Arch::Arm64).is_none());
+    }
 }

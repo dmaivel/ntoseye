@@ -9,7 +9,7 @@ use std::time::Duration;
 use gdb_remote::request::{Action, BreakpointType, ThreadAction};
 use gdb_remote::stop::{Reason, Signalled, StopReply};
 
-use crate::backend::dbg_backend::{ContinueDisposition, DebugCapability, ModuleEvent};
+use crate::backend::dbg_backend::{DebugCapability, ModuleEvent};
 use crate::base::notice::NoticeLevel;
 use crate::base::ntstatus::{
     STATUS_ACCESS_VIOLATION, STATUS_BREAKPOINT, STATUS_FLOAT_DIVIDE_BY_ZERO,
@@ -154,13 +154,13 @@ impl Server<'_> {
                 Ok(()) => self.drive(Motion::Step, &Cancel::NEVER),
                 Err(error) => Some(self.refused(&error)),
             },
-            // Resume and take a stop already waiting; the wait takes the rest.
-            Resume::Continue => self.drive(
-                Motion::Continue {
-                    disposition: ContinueDisposition::Handled,
-                },
-                &Cancel::poll(),
-            ),
+            // Resume and take a stop already waiting; the wait takes the
+            // rest. As a plain `g`, so a live process's fault goes to its
+            // handlers rather than faulting again.
+            Resume::Continue => {
+                let disposition = self.session.go_disposition();
+                self.drive(Motion::Continue { disposition }, &Cancel::poll())
+            }
         };
     }
 
@@ -200,6 +200,16 @@ impl Server<'_> {
     /// are read from, as gdb assumes of every stop reply (it sends `Hg`
     /// only for another thread).
     fn stop_reply(&mut self, stop: Stop, interrupted: bool) -> Vec<u8> {
+        if let Some(exit_code) = stop.exit_code() {
+            self.note(format!("process exited ({exit_code:#x})"));
+            let mut reply = Vec::new();
+            StopReply::Exited {
+                status: (exit_code & 0xff) as u8,
+                process: None,
+            }
+            .write(&mut reply);
+            return reply;
+        }
         let mut signalled = self.signalled(stop, interrupted);
         self.sync_threads();
         let index = self.current_index();
@@ -333,6 +343,7 @@ impl Server<'_> {
                 self.planted.clear();
                 SIGTRAP
             }
+            StopKind::ProcessExited { .. } => unreachable!("stop_reply answers an exit"),
         };
         signal_only(signal)
     }

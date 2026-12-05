@@ -69,11 +69,14 @@ impl Server {
         // A step still running becomes this run: its sites would otherwise
         // end the continue as a step.
         self.end_step();
+        let thread_id = self.current_dap_thread();
+        // As a plain `g`: on a live process an exception goes on with its
+        // `sx` handling status, so a fault reaches the process's handlers
+        // instead of faulting again.
+        let disposition = self.session()?.go_disposition();
         // Resume and take a stop already waiting; the rest arrive while the
         // loop services the running target.
-        let continue_ = Motion::Continue {
-            disposition: ContinueDisposition::Handled,
-        };
+        let continue_ = Motion::Continue { disposition };
         match self.drive(continue_, &Cancel::poll()) {
             Ok(outcome) => {
                 self.invalidate_stop_state();
@@ -81,7 +84,7 @@ impl Server {
                 self.respond(request, Ok(Some(json!({"allThreadsContinued": true}))));
                 self.send_event(
                     "continued",
-                    json!({"threadId": 1, "allThreadsContinued": true}),
+                    json!({"threadId": thread_id, "allThreadsContinued": true}),
                 );
                 if let RunOutcome::Stopped(stop) = outcome {
                     self.report_stop(stop);
@@ -139,13 +142,14 @@ impl Server {
             return Ok(None);
         }
         self.invalidate_stop_state();
+        let thread_id = self.current_dap_thread();
         match self.start_step(step, instruction_granularity) {
             Ok(outcome) => {
                 self.state = RunState::Running;
                 self.respond(request, Ok(None));
                 self.send_event(
                     "continued",
-                    json!({"threadId": 1, "allThreadsContinued": true}),
+                    json!({"threadId": thread_id, "allThreadsContinued": true}),
                 );
                 if let RunOutcome::Stopped(stop) = outcome {
                     self.on_stopped(stop);
@@ -583,6 +587,12 @@ impl Server {
                     breakpoint_id: None,
                 }
             }
+            StopKind::ProcessExited { exit_code } => {
+                self.emit_output("console", format!("process exited ({exit_code:#x})\n"));
+                self.send_event("exited", json!({ "exitCode": exit_code }));
+                self.send_event("terminated", json!({}));
+                return;
+            }
         };
         self.publish_stop(info);
     }
@@ -590,12 +600,7 @@ impl Server {
     /// Tell the client about `stop`, on the current thread.
     fn publish_stop(&mut self, stop: StopInfo) {
         self.sync_threads();
-        let thread_id = self
-            .session
-            .as_ref()
-            .map(|session| session.current_thread.clone())
-            .map(|id| self.dap_thread_id(&id))
-            .unwrap_or(1);
+        let thread_id = self.current_dap_thread();
         let mut body = json!({
             "reason": stop.reason,
             "threadId": thread_id,
@@ -613,6 +618,13 @@ impl Server {
         }
         self.last_stop = Some(stop);
         self.send_event("stopped", body);
+    }
+
+    /// The client's id for the session's current thread.
+    fn current_dap_thread(&self) -> i64 {
+        self.session
+            .as_ref()
+            .map_or(1, |session| self.dap_thread_id(&session.current_thread))
     }
 
     pub(super) fn on_exception_info(&mut self) -> Handled {

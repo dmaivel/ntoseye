@@ -337,7 +337,7 @@ impl BreakpointManager {
 
             if let Some(address) = resolved
                 && let Err(error) =
-                    Self::validate_scope_capability(client, debugger.arch(), resolved, &scope)
+                    Self::validate_scope_capability(client, debugger, resolved, &scope)
                         .and_then(|()| Self::validate_breakpoint_target(debugger, address, &scope))
                         .and_then(|()| self.ensure_site_available(address, false, Some(id)))
             {

@@ -1553,7 +1553,7 @@ pub fn step_over_current_breakpoint(
     // Scope-agnostic: a wrong-process hit on a shared-page BP still needs the
     // disable/step/enable dance so the wrong process can make forward progress.
     let Some(bp_id) = breakpoints.breakpoint_id_at_address(rip) else {
-        return Ok(None);
+        return step_over_hardware_site(backend, register_map, debugger, breakpoints, rip);
     };
     step_trace!("stepping {thread} off #{bp_id} at {rip:#x}");
     // An execution interrupted on the site that got back onto it some other
@@ -1602,6 +1602,53 @@ pub fn step_over_current_breakpoint(
         breakpoints.note_interrupted_hit(bp_id, rsp);
     }
     stepped.map(Some)
+}
+
+/// Step a thread parked by a hardware breakpoint or watchpoint past the
+/// instruction on ARM64, which has no flag like x86's RF to let it run once:
+/// where the hit left the program counter on the instruction (Windows' user
+/// mode reports both as a breakpoint exception at it), resuming would take
+/// the same hit again. The hardware slots are cleared for one step and armed
+/// again.
+fn step_over_hardware_site(
+    backend: &mut dyn DebugBackend,
+    register_map: &RegisterMap,
+    debugger: &Target,
+    breakpoints: &BreakpointManager,
+    rip: u64,
+) -> Result<Option<RunPast>> {
+    if debugger.arch().family() != Family::Arm {
+        return Ok(None);
+    }
+    let armed: Vec<_> = breakpoints
+        .list()
+        .into_iter()
+        .filter(|bp| bp.enabled)
+        .filter_map(|bp| bp.hardware.map(|hw| (hw, bp.address.0)))
+        .collect();
+    let execute_here = armed
+        .iter()
+        .any(|(hw, address)| hw.access == HwBreakpointAccess::Execute && *address == rip);
+    // A watchpoint's exception is a breakpoint exception whose address is
+    // the instruction itself, where a `brk`'s program counter is past it.
+    let watch_here = backend
+        .last_exception_record()
+        .is_some_and(|record| record.code == STATUS_BREAKPOINT && record.address == rip)
+        && armed
+            .iter()
+            .any(|(hw, _)| hw.access != HwBreakpointAccess::Execute);
+    if !execute_here && !watch_here {
+        return Ok(None);
+    }
+    for (hw, _) in &armed {
+        backend.clear_hardware_breakpoint(hw.slot)?;
+    }
+    let stepped =
+        step_one_and_clear_tf(debugger.arch(), backend, register_map, &debugger.interrupt);
+    for (hw, address) in &armed {
+        backend.set_hardware_breakpoint(hw.slot, *address, hw.access, hw.len)?;
+    }
+    stepped.map(|()| Some(RunPast::Reached))
 }
 
 /// Execute the instruction at `rip` of `thread`, whose registers are

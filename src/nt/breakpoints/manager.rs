@@ -217,7 +217,7 @@ impl BreakpointManager {
         } else {
             fallback_scope
         };
-        Self::validate_scope_capability(client, debugger.arch(), address, &scope)?;
+        Self::validate_scope_capability(client, debugger, address, &scope)?;
 
         let (address, resolved, backend) = match address {
             Some(address) => {

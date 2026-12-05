@@ -1,22 +1,97 @@
 # Choosing a backend
 
-`ntoseye` can connect to a live target in four ways, which you select with `--backend kd` (default), `--backend kdnet`, `--backend gdb`, or `--backend memory`. Crash-dump mode is a separate offline attach mode that you select with `--dump <file>`.
+`ntoseye` can connect to a live target in five ways, which you select with `--backend kd` (default), `--backend kdnet`, `--backend gdb`, `--backend dbgsrv`, or `--backend memory`. Crash-dump mode is a separate offline attach mode that you select with `--dump <file>`.
 
-| Capability | `kd` (default) | `kdnet` | `gdb` | `memory` | `--dump` |
-| --- | --- | --- | --- | --- | --- |
-| Transport | Windows KD over a serial pipe (KDCOM) | Windows KD over encrypted UDP | Hypervisor GDB stub | Direct VM-process memory | Offline crash-dump file |
-| Guest configuration | Kernel debugging enabled | Kernel network debugging enabled | None | None | None |
-| Host VM configuration | Serial socket | Reachable virtual NIC | Listening GDB stub | None | None |
-| Execution control | Yes | Yes | Yes | No | No |
-| Registers | Yes | Yes | Yes | No | Yes (crash context) |
-| Memory reads | Yes | Yes | Yes | Yes | Yes |
-| Kernel breakpoints | Yes | Yes | Yes | No | No |
-| Usermode breakpoints | Yes | Yes | No | No | No |
-| Hardware watchpoints | Yes | Yes | Yes | No | No |
-| Model-specific registers | Yes | Yes | No | No | No |
-| Reboot / forced crash | Yes | Yes | No | No | No |
-| Bugcheck stops | Reported by the target | Reported by the target | Trapped at `nt!KeBugCheckEx` | No | Read from the dump |
-| [VTL1 inspection](../vbs/secure-kernel.md) (AMD64) | Host memory source only | Host memory source only | Yes | Yes | No |
+| Capability | `kd` (default) | `kdnet` | `gdb` | `dbgsrv` | `memory` | `--dump` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Transport | Windows KD over a serial pipe (KDCOM) | Windows KD over encrypted UDP | Hypervisor GDB stub | DbgRpc process server (`dbgsrv -t tcp:port=...`) | Direct VM-process memory | Offline crash-dump file |
+| Guest configuration | Kernel debugging enabled | Kernel network debugging enabled | None | A running `dbgsrv.exe` and a debuggable process | None | None |
+| Host VM configuration | Serial socket | Reachable virtual NIC | Listening GDB stub | None | None | None |
+| Execution control | Yes | Yes | Yes | Yes | No | No |
+| Registers | Yes | Yes | Yes | Yes | No | Yes (crash context) |
+| Memory reads | Yes | Yes | Yes | Yes | Yes | Yes |
+| Kernel breakpoints | Yes | Yes | Yes | No | No | No |
+| Usermode breakpoints | Yes | Yes | No | Yes | No | No |
+| Hardware watchpoints | Yes | Yes | Yes | Yes (per thread) | No | No |
+| Model-specific registers | Yes | Yes | No | No | No | No |
+| Reboot / forced crash | Yes | Yes | No | No | No | No |
+| Bugcheck stops | Reported by the target | Reported by the target | Trapped at `nt!KeBugCheckEx` | No | No | Read from the dump |
+| [VTL1 inspection](../vbs/secure-kernel.md) (AMD64) | Host memory source only | Host memory source only | Yes | No | Yes | No |
+
+## Debugging a user-mode process over a process server
+
+`dbgsrv` attaches to one live user-mode process on a Windows machine instead
+of a kernel, the way `cdb -premote` does. Start the process server on that
+machine, then connect to it from any host ntoseye runs on:
+
+```text
+dbgsrv -t tcp:port=5005
+ntoseye --backend dbgsrv --connect tcp:server=WINDOWS-HOST,port=5005 --pid 1234
+```
+
+To start the process under the debugger instead of attaching, replace
+`--pid 1234` with `--create "notepad.exe"`. Either option selects the dbgsrv
+backend, so `--backend dbgsrv` may be left out. The server is a 64-bit
+`dbgsrv.exe`; AMD64 and ARM64 targets are supported over `tcp`
+(`tcp:server=<host>,port=<port>`) and Windows named pipes
+(`npipe:server=<host>,pipe=<name>`, or `npipe:pipe=<name>` for the local
+machine), each with an optional `password=<secret>` (up to 12 UTF-16
+characters, matching `dbgeng.dll`). The password is sent Base64-encoded, which
+is cleartext, not encryption: anyone who can see the connection can read it.
+A 32-bit (WOW64) process is supported on x64 Windows: `lm` lists its 32-bit
+modules too, and `bp`, `t`, `p`, `k` and the disassembly work in its x86 code.
+Hardware breakpoints (`ba`) are refused in such a process, since debug
+registers set through an x86 thread's context never fire. WOW64 processes on
+ARM64 Windows, a 32-bit (x86) process server, and the `ssl`, `spipe`, `1394`,
+and `com` transports are refused with an explicit error.
+
+Once attached, the session is the user-mode one a minidump session has — `lm`,
+`~`, `r`, `bp`, `g`, `k`, `!peb`, `!teb`, `!dlls`, `!address` — with live
+memory and live threads, while the kernel-only commands (`!process`, `!pcr`,
+kernel `lm`) are refused because they need a kernel target. When the target
+process exits, the REPL reports `process exited (0x...)`, DAP emits `exited`
+and `terminated` events, and `ntoseye gdbserver` replies with `W<code>`.
+
+On an ARM64 process, Windows reports a data watchpoint without the address that
+was accessed, so a hit is attributed only while one data watchpoint is set;
+with several set, the hit stops as a breakpoint exception at the instruction.
+
+An x64 program on ARM64 Windows runs under emulation and is debugged as an
+ARM64 process: breakpoints and steps in its x64 code work, and its x64 code
+disassembles as x64, but registers keep their ARM64 names under the ARM64EC
+mapping (`x0` holds `rcx`, `x1` holds `rdx`). Windows' own DLLs in such a
+process are hybrids whose x64 callers enter the EC code, so break on the
+`#`-prefixed function (`bp iphlpapi!#IcmpSendEcho2Ex`); the plain name is the
+native ARM64 entry, which the program never runs. A hardware breakpoint needs
+a 4-byte-aligned address, which x64 instructions often are not.
+
+Quitting detaches from the process and leaves it running, including one that
+`--create` started. This differs from `cdb`, whose `q` ends the process (its
+`qd` detaches). An attach stops where `cdb` does, at the break-in thread's
+breakpoint; `--create` stops at the process's creation, before the loader
+maps its DLLs, so `bu` on a DLL that is not loaded yet fires once it is. If
+the connection drops (or ntoseye is killed), the server detaches a process
+ntoseye attached to, but ends one `--create` started. Several ntoseye sessions
+can debug different processes behind one server; a second ntoseye on the same
+machine that attaches to a process one already debugs fails at once.
+
+The server checks which revision of its `IUserDebugServices` interface a client
+speaks (`QueryInterface` with a code the interface generator derives) and
+refuses a different one with `RPC_E_VERSION_MISMATCH`; ntoseye speaks the
+revision `dbgeng.dll` 10.0.26100 implements (`IUserDebugServicesN`, code
+654136), which is the one current `dbgsrv.exe` builds serve. Against a server
+built from an older or newer interface it stops at that check with
+
+```text
+dbgsrv: the process server speaks a different IUserDebugServices revision than this build of
+ntoseye: it refused revision 654136 with HRESULT 0x80010110. ...
+```
+
+Two operational notes, both measured against the SDK's own `dbgsrv.exe`:
+`dbgsrv` must be allowed to open the process it debugs, and `cdb` from the same
+SDK is the way to tell a server problem from a client one — if `cdb -premote
+tcp:port=<port>,server=<host> -p <pid>` fails the same way, the server, not
+ntoseye, is refusing the attach.
 
 ## Hypervisor setup
 

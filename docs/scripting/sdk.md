@@ -22,11 +22,12 @@ maturin develop --release
 
 ## Attach and inspect
 
-By default, `attach()` uses the `kd` backend. To use a different one, set `backend` to `kdnet`, `gdb`, `memory`, or `dmp`, whichever applies to your target.
+By default, `attach()` uses the `kd` backend. To use a different one, set `backend` to `kdnet`, `gdb`, `dbgsrv`, `memory`, or `dmp`, whichever applies to your target.
 
 - `connect` gives the transport endpoint, or the dump path.
 - The `kdnet` backend needs `key`.
-- The `memory` backend is passive and cannot stop or resume the guest. For run control, use `kd` or `gdb`.
+- The `dbgsrv` backend debugs one live user-mode process through a DbgRpc process server: `connect` is `tcp:server=<host>,port=<port>` or `npipe:[server=<host>,]pipe=<name>` (with optional `,password=<secret>`), and exactly one of `pid=<pid>` and `create="<command line>"` names what to debug. Its session is the user-mode one a minidump session is, with live memory and threads, and the kernel-only commands stay refused.
+- The `memory` backend is passive and cannot stop or resume the guest. For run control, use `kd`, `gdb`, or `dbgsrv`.
 - The `dmp` backend reads an offline dump.
 - `kd_handshake_timeout` sets the initial KD/KDNET handshake wait in positive integer seconds, for example `ntoseye.attach("kd", kd_handshake_timeout=30)`. It is keyword-only and applies only to `kd` and `kdnet`. An explicit value overrides `NTOSEYE_KD_TIMEOUT`; `None` uses the environment variable or the 8-second default.
 
@@ -39,7 +40,23 @@ with ntoseye.attach(backend="kd") as dbg:
     print(proc.memory.read(proc.peb.addr, 16).hex() if proc.peb else "no PEB")
 ```
 
+A live user-mode process, over a process server:
+
+```python
+with ntoseye.attach(
+    backend="dbgsrv",
+    connect="tcp:server=devbox,port=5005",
+    pid=4321,
+) as dbg:
+    print([m.name for m in dbg.modules])    # the process's own loader list
+    print(hex(dbg.eval("@rip")), hex(dbg.eval("$tid")))
+    print(dbg.command("~"))                 # the process's threads
+```
+
+On a live process, `dbg.memory`, `dbg.symbols`, `dbg.types`, and `dbg.modules` are the process's, and run control and breakpoints work as on a kernel target. An attach stops with a `Stop.Entry` at the break-in thread's breakpoint. A `create` stops with a `Stop.Entry` at the process's creation, before the loader maps its DLLs, and the next `run()` stops with a `Stop.Exception` at the loader's breakpoint. When the process ends, `run()` returns a `Stop.ProcessExited`. The SDK has no typed handles for the process's threads and registers: `dbg.user_dump` is `None`, and the kernel APIs (`dbg.processes`, `dbg.threads`, `dbg.cpus`) raise `NtoseyeError`. Read them with `dbg.eval("@rip")` and `dbg.eval("$tid")`, and with `dbg.command()` (`~`, `~3s`, `r`, `k`). A stop's `cpu`, `thread`, and `process` are `None`.
+
 When the `with` block ends, or when you call `dbg.close()`, the debugger removes its breakpoints, resumes the guest, and ends the session, which releases the connection and the target's single-instance lock. You can then attach to the target again, but the old debugger and its handles raise `NtoseyeError` if you use them.
+On a live process, closing detaches and leaves the process running, also one that `create` started.
 
 A `Debugger` groups its API into namespaces instead of flat `inspect_*` methods.
 
@@ -373,6 +390,7 @@ A `Stop` is a record of why the target stopped, taken at the stop. Every stop ha
 | `Stop.ModuleLoad`, `Stop.ModuleUnload` | `module`, a `ModuleInfo` | a module filter set to `break` |
 | `Stop.Bugcheck` | `bugcheck`, a `BugcheckInfo`, or `None` when the transport did not decode it | a bugcheck |
 | `Stop.Reload` | `reload`, a `ReloadStop` | the target rebooted, or ntoseye found its kernel again |
+| `Stop.ProcessExited` | `exit_code` | a live user-mode process (`dbgsrv`) ended |
 | `Stop.Step` | | a completed step, or `run(address=...)` reaching its address |
 | `Stop.Interrupt` | | a break-in, or a timed-out step |
 | `Stop.Entry` | | nothing since the debugger attached |

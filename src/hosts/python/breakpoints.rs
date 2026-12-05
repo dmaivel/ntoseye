@@ -665,14 +665,17 @@ impl Breakpoint {
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         match self.live(py)? {
             Some(bp) => Ok(format!(
-                "<{} #{} {}{}>",
+                "<{} #{}{}{}>",
                 if bp.watchpoint().is_some() {
                     "Watchpoint"
                 } else {
                     "Breakpoint"
                 },
                 bp.id,
-                bp.symbol.as_deref().unwrap_or(""),
+                bp.symbol
+                    .as_deref()
+                    .map(|symbol| format!(" {symbol}"))
+                    .unwrap_or_default(),
                 if bp.resolved {
                     format!(" at {:#x}", bp.address.0)
                 } else {

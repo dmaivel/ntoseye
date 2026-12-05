@@ -3369,13 +3369,15 @@ class Debugger:
         """
         Kernel virtual memory, read through the page tables of the kernel. User
         addresses are not mapped here, so read them through `process.memory`.
-        On a user-mode minidump, the captured process's memory.
+        On a user-mode minidump, the captured process's memory, and on a live
+        process (`dbgsrv`), that process's memory.
         """
     @property
     def modules(self, /) -> Modules:
         """
         Loaded kernel modules: `modules["nt"]`, iteration, `.at(address)`. On a
-        user-mode minidump, the modules the dump lists.
+        user-mode minidump, the modules the dump lists, and on a live process,
+        the modules its loader lists.
         """
     def notices(self, /) -> list[Notice]:
         """
@@ -3396,7 +3398,7 @@ class Debugger:
     def physical(self, /) -> Memory:
         """
         Guest-physical memory, without address translation. A user-mode
-        minidump has none, and its reads raise `NtoseyeError`.
+        minidump or live process has none, and its reads raise `NtoseyeError`.
         """
     @property
     def processes(self, /) -> Processes:
@@ -3428,6 +3430,10 @@ class Debugger:
         never patches the code. The .vtl 1 memory view accepts only g without an
         address, which leaves the view before it resumes the VM. To stop in VTL1,
         use `ba e1`.
+
+        On a live user-mode process, g continues an exception with its `sx`
+        handling status, as cdb does: an access violation goes on not handled,
+        to the process's own handlers.
         """
     @property
     def secure_kernel(self, /) -> SecureKernel:
@@ -3491,7 +3497,7 @@ class Debugger:
         """
         Kernel-scope symbols: `symbols["nt!KeBugCheckEx"]`, `nearest(addr)`,
         `search(query)`, and the symbol and source paths. On a user-mode
-        minidump, the symbols of the dump's modules.
+        minidump or live process, the symbols of the process's modules.
         """
     @property
     def threads(self, /) -> Threads:
@@ -3506,15 +3512,19 @@ class Debugger:
     def types(self, /) -> Types:
         """
         Kernel-scope PDB types: `types["_EPROCESS"].at(addr)`. On a user-mode
-        minidump, the types of the dump's modules' PDBs (`types["ntdll!_PEB"]`).
+        minidump or live process, the types of the process's modules' PDBs
+        (`types["ntdll!_PEB"]`).
         """
     @property
     def user_dump(self, /) -> UserDump | None:
         """
         The process, threads, and exception a user-mode minidump captured,
-        or `None` on a kernel target. A user-mode minidump has no kernel, so
-        `processes`, `threads`, `cpus`, `drivers`, `physical`, and the
-        kernel's `inspect` reports raise `NtoseyeError` on it.
+        or `None` on a kernel target and on a live process (`dbgsrv`), whose
+        threads and registers `eval("@rip")`, `eval("$tid")`, and
+        `command("~")`, `command("r")`, and `command("k")` read. A user-mode
+        minidump or live process has no kernel, so `processes`, `threads`,
+        `cpus`, `drivers`, `physical`, and the kernel's `inspect` reports raise
+        `NtoseyeError` on it.
         """
     def wait(self, /, timeout: float | None = None) -> Stop | None:
         """
@@ -5463,9 +5473,10 @@ class Exceptions:
         """
     def reset(self, /) -> None:
         """
-        Remove all configured policies and module load and unload filters, so
-        ordinary exceptions break by default and module loads and unloads do not
-        stop (`sxr`).
+        Return the exception policies to the target's defaults and remove the
+        module load and unload filters, so module loads and unloads do not stop
+        (`sxr`). Ordinary exceptions then break at their first chance, or on a
+        live user-mode process follow cdb's defaults.
         """
     def set(self, /, code: int | str, *, mode: Literal["break", "second_chance", "notify", "ignore"] | None = None, command: str | None = None, disposition: Literal["break", "handled", "not_handled"] | None = None) -> ExceptionPolicy:
         """
@@ -8336,7 +8347,7 @@ class Inspect:
     """
     System-wide reports and helpers that decode an object at an address
     (`dbg.inspect`). The results are typed records. On a user-mode
-    minidump, which has no kernel, only `version`, `time`, `triage`,
+    minidump or live process, which has no kernel, only `version`, `time`, `triage`,
     `bugcheck`, `exception_record`, and `context_record` apply; the others
     raise `NtoseyeError`.
     """
@@ -15327,7 +15338,9 @@ class Process:
         page-table steps. On a user-mode minidump the command reads the region
         from the dump's memory-info list, which records what VirtualQuery
         returned when the dump was written; RegionSize runs from the page of the
-        address to the end of that region.
+        address to the end of that region. On a live process it asks the process
+        server's VirtualQuery, whose answer is the region holding the address
+        from the region's start.
         """
     @property
     def regions(self, /) -> Regions:
@@ -17794,7 +17807,7 @@ class Stop(BaseRecord):
         `process`.
         """
     @property
-    def kind(self, /) -> Literal["breakpoint", "exception", "interrupt", "step", "module_load", "module_unload", "bugcheck", "reload", "entry"]:
+    def kind(self, /) -> Literal["breakpoint", "exception", "interrupt", "step", "module_load", "module_unload", "bugcheck", "reload", "process_exited", "entry"]:
         """
         The kind of stop, in snake case.
         """
@@ -17926,6 +17939,19 @@ class Stop(BaseRecord):
             """
         @property
         def module(self, /) -> ModuleInfo: ...
+    @final
+    class ProcessExited(Stop):
+        """
+        A live user-mode process terminated (`EXIT_PROCESS_DEBUG_EVENT`).
+        """
+        __match_args__: Final[tuple[Literal["exit_code"]]]
+        @property
+        def exit_code(self, /) -> int: ...
+        @property
+        def kind(self, /) -> Literal["process_exited"]:
+            """
+            `process_exited`.
+            """
     @final
     class Reload(Stop):
         """
@@ -23693,25 +23719,32 @@ def _cli_main() -> int:
     the full session, and custom commands get the GIL again while they run.
     """
 
-def attach(backend: Literal["kd", "kdnet", "gdb", "memory", "dmp"] = ..., connect: str | None = None, key: str | None = None, memory_source: Literal["auto", "host", "kd"] = ..., *, kd_handshake_timeout: "int | None" = None) -> Debugger:
+def attach(backend: Literal["kd", "kdnet", "gdb", "dbgsrv", "memory", "dmp"] = ..., connect: str | None = None, key: str | None = None, memory_source: Literal["auto", "host", "kd"] = ..., *, kd_handshake_timeout: "int | None" = None, pid: "int | None" = None, create: "str | None" = None) -> Debugger:
     """
     Attach to a guest and return a `Debugger`.
 
-    `backend` is one of `"kd"` (default), `"kdnet"`, `"gdb"`, `"memory"`, or
-    `"dmp"`. `connect` is the backend target: a socket path or address for
-    kd/kdnet/gdb, or the dump file path for dmp: a kernel crash dump, or a
-    Windows user-mode minidump, whose process and threads `Debugger.user_dump`
-    holds. Without `connect`, the function uses the default of the backend,
-    but dmp has no default and needs a path. kdnet needs `key`.
+    `backend` is one of `"kd"` (default), `"kdnet"`, `"gdb"`, `"dbgsrv"`,
+    `"memory"`, or `"dmp"`. `connect` is the backend target: a socket path or
+    address for kd/kdnet/gdb, a process-server endpoint for dbgsrv
+    (`tcp:server=<host>,port=<port>` or `npipe:[server=<host>,]pipe=<name>`,
+    with an optional `,password=<secret>`), or the dump file path for dmp: a
+    kernel crash dump, or a Windows user-mode minidump, whose process and
+    threads `Debugger.user_dump` holds. Without `connect`, the function uses the
+    default of the backend, but dmp has no default and needs a path, and so
+    does dbgsrv. kdnet needs `key`.
     `memory_source` is `auto`, `host`, or `kd` for KD/KDNET.
     `kd_handshake_timeout` is keyword-only: positive integer seconds for the
     initial KD/KDNET handshake. It overrides `NTOSEYE_KD_TIMEOUT`; `None` uses
     the environment variable or the 8-second default. Other backends reject it.
+    `pid` and `create` are the dbgsrv backend's target: the process id to
+    attach to, or the command line to start under the debugger, exactly one of
+    them, and neither for any other backend.
 
     For kd/kdnet/gdb, the function takes an instance lock for the target before
     it makes the backend, so a second live attach to the same target fails
     immediately without interfering with the handshake that the first session
-    owns. The memory and dmp backends are passive.
+    owns. A dbgsrv `pid` attach takes one for that process on that server.
+    The memory and dmp backends are passive.
     """
 
 def decode_error(code: int) -> ErrorCode:

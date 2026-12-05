@@ -9,6 +9,9 @@
 
 use ntoseye_macros::record;
 
+use std::borrow::Cow;
+
+use crate::backend::userlive::backend_thread_id;
 use crate::base::error::{Error, Result};
 
 use crate::base::types::VirtAddr;
@@ -73,6 +76,14 @@ pub struct UsageSources {
     pub peb: Option<u64>,
     /// The process's heaps, in `!heap`'s order.
     pub heaps: Vec<HeapSource>,
+}
+
+/// A thread the address map attributes usage for: its TEB, how `!address`
+/// labels it, and the stack a dump captured when it recorded no TEB.
+struct UsageThread {
+    teb: u64,
+    label: String,
+    captured: Option<(u64, u64)>,
 }
 
 /// A heap of the process and the ranges it reserved.
@@ -299,8 +310,22 @@ pub fn attribute_regions(
     regions
         .iter()
         .map(|region| {
-            let (usage, detail) =
-                region_usage(region, sources, &stack_allocations, &heap_allocations);
+            let (usage, detail) = region_usage(
+                region,
+                sources,
+                |allocation| {
+                    stack_allocations
+                        .iter()
+                        .find(|(base, _)| *base == allocation)
+                        .map(|(_, thread)| (*thread).to_string())
+                },
+                |allocation| {
+                    heap_allocations
+                        .iter()
+                        .find(|(base, _, _)| *base == allocation)
+                        .map(|(_, index, handle)| (*index, *handle))
+                },
+            );
             UserRegion {
                 region: *region,
                 usage,
@@ -315,11 +340,15 @@ pub fn attribute_regions(
         .collect()
 }
 
+/// Attribute `region` to its use. `stack_of` names the thread whose stack is
+/// the allocation at a base, and `heap_of` the heap (index and handle) one of
+/// whose ranges starts in it; each is asked only when nothing cheaper
+/// explains the region.
 fn region_usage(
     region: &MemoryRegion,
     sources: &UsageSources,
-    stack_allocations: &[(u64, &str)],
-    heap_allocations: &[(u64, usize, u64)],
+    stack_of: impl FnOnce(u64) -> Option<String>,
+    heap_of: impl FnOnce(u64) -> Option<(usize, u64)>,
 ) -> (RegionUsage, Option<String>) {
     if region.state == MEM_FREE {
         return (RegionUsage::Free, None);
@@ -350,11 +379,8 @@ fn region_usage(
     if !tebs.is_empty() {
         return (RegionUsage::Teb, Some(tebs.join(", ")));
     }
-    if let Some((_, thread)) = stack_allocations
-        .iter()
-        .find(|(allocation, _)| *allocation == region.allocation_base)
-    {
-        return (RegionUsage::Stack, Some((*thread).to_string()));
+    if let Some(thread) = stack_of(region.allocation_base) {
+        return (RegionUsage::Stack, Some(thread));
     }
     if let Some(index) = sources
         .heaps
@@ -364,11 +390,8 @@ fn region_usage(
         let handle = sources.heaps[index].handle;
         return (RegionUsage::Heap, Some(heap_label(index, handle)));
     }
-    if let Some((_, index, heap)) = heap_allocations
-        .iter()
-        .find(|(allocation, _, _)| *allocation == region.allocation_base)
-    {
-        return (RegionUsage::Heap, Some(heap_label(*index, *heap)));
+    if let Some((index, heap)) = heap_of(region.allocation_base) {
+        return (RegionUsage::Heap, Some(heap_label(index, heap)));
     }
     (RegionUsage::Unknown, None)
 }
@@ -478,10 +501,9 @@ pub fn human_size(bytes: u64) -> String {
 }
 
 impl Target {
-    /// What the dump shows of the address space's users: modules, thread
+    /// What the target shows of the address space's users: modules, thread
     /// stacks and TEBs, the PEB, and the heaps `!heap` lists.
     pub fn user_usage_sources(&self) -> Result<UsageSources> {
-        let info = self.user_dump_info().ok_or_else(not_a_user_dump)?;
         let memory = self.context_memory();
         let mut sources = UsageSources {
             modules: self
@@ -498,17 +520,46 @@ impl Target {
                 .collect(),
             ..UsageSources::default()
         };
-        for (index, thread) in info.threads.iter().enumerate() {
-            let label = format!("~{index}; {}", info.backend_thread_id(thread.tid));
-            if thread.teb != 0 {
-                sources.tebs.push((thread.teb, label.clone()));
+        // A dump's captured threads, or a live process's: the id, the TEB,
+        // the label, and the stack a dump captured when it recorded no TEB.
+        let threads: Vec<UsageThread> = match self.live_user_process() {
+            Some(process) => process
+                .threads()
+                .into_iter()
+                .enumerate()
+                .map(|(index, thread)| UsageThread {
+                    teb: thread.teb.unwrap_or(0),
+                    label: format!("~{index}; {}", backend_thread_id(thread.tid)),
+                    captured: None,
+                })
+                .collect(),
+            None => {
+                let info = self.user_dump_info().ok_or_else(not_a_user_dump)?;
+                info.threads
+                    .iter()
+                    .enumerate()
+                    .map(|(index, thread)| UsageThread {
+                        teb: thread.teb,
+                        label: format!("~{index}; {}", info.backend_thread_id(thread.tid)),
+                        captured: thread
+                            .stack
+                            .map(|stack| (stack.start, stack.start.saturating_add(stack.size))),
+                    })
+                    .collect()
             }
-            let tib = (thread.teb != 0)
+        };
+        for thread in threads {
+            let teb = thread.teb;
+            let label = thread.label;
+            if teb != 0 {
+                sources.tebs.push((teb, label.clone()));
+            }
+            let tib = (teb != 0)
                 .then(|| {
                     let pointer = memory.arch().pointer_size();
                     let slot = |slot: u64| {
                         memory
-                            .read_pointer(VirtAddr(thread.teb + slot * pointer))
+                            .read_pointer(VirtAddr(teb + slot * pointer))
                             .ok()
                             .map(|value| value.0)
                     };
@@ -517,11 +568,7 @@ impl Target {
                     (limit < base).then_some((limit, base))
                 })
                 .flatten();
-            let bounds = tib.or_else(|| {
-                thread
-                    .stack
-                    .map(|stack| (stack.start, stack.start.saturating_add(stack.size)))
-            });
+            let bounds = tib.or(thread.captured);
             if let Some((low, high)) = bounds {
                 sources.stacks.push(StackSource {
                     low,
@@ -551,17 +598,23 @@ impl Target {
         Ok(sources)
     }
 
-    /// The process's PEB, through the selected thread's TEB, else the first
-    /// TEB the dump captured.
+    /// The process's PEB: a live process's, as the server names it, else
+    /// through the selected thread's TEB, else the first TEB the dump
+    /// captured.
     pub fn user_process_peb(&self) -> Option<u64> {
+        if let Some(peb) = self.live_user_process().and_then(|process| process.peb()) {
+            return Some(peb);
+        }
         let types = self.user_mode_types(self.current_dtb()).ok()?;
         let selected = self.user_teb().ok();
-        let info = self.user_dump_info()?;
+        let captured = self
+            .user_dump_info()
+            .into_iter()
+            .flat_map(|info| &info.threads);
         selected
             .into_iter()
             .chain(
-                info.threads
-                    .iter()
+                captured
                     .filter(|thread| thread.teb != 0)
                     .map(|thread| VirtAddr(thread.teb)),
             )
@@ -569,18 +622,37 @@ impl Target {
             .map(|peb| peb.0)
     }
 
-    /// The regions the dump's memory-info list records, attributed to their
-    /// use. Fails, naming the missing stream, when the dump has none.
+    /// The regions the target's address space holds, attributed to their
+    /// use: a minidump's memory-info list, or a live process's `VirtualQuery`
+    /// answers. Fails, naming the missing stream, when a dump has none.
     pub fn user_address_map(&self) -> Result<UserAddressMap> {
-        let dump = self.user_dump().ok_or_else(not_a_user_dump)?;
-        let regions = dump.info().regions.as_deref().ok_or_else(|| {
-            Error::DebugInfo(
-                "the minidump records no memory-info list (MemoryInfoListStream)".into(),
-            )
-        })?;
+        let (regions, ranges): (Cow<'_, [MemoryRegion]>, Cow<'_, [MemoryRange]>) =
+            if self.phys.is_user_live() {
+                let regions = self.live_memory_regions()?;
+                // Live memory is readable where it is committed: what a dump
+                // reports as captured.
+                let ranges = regions
+                    .iter()
+                    .filter(|region| region.state == MEM_COMMIT)
+                    .map(|region| MemoryRange {
+                        start: region.base,
+                        length: region.size,
+                        offset: 0,
+                    })
+                    .collect::<Vec<_>>();
+                (Cow::Owned(regions), Cow::Owned(ranges))
+            } else {
+                let dump = self.user_dump().ok_or_else(not_a_user_dump)?;
+                let regions = dump.info().regions.as_deref().ok_or_else(|| {
+                    Error::DebugInfo(
+                        "the minidump records no memory-info list (MemoryInfoListStream)".into(),
+                    )
+                })?;
+                (Cow::Borrowed(regions), Cow::Borrowed(dump.memory_ranges()))
+            };
         let sources = self.user_usage_sources()?;
         Ok(UserAddressMap {
-            regions: attribute_regions(regions, &sources, dump.memory_ranges()),
+            regions: attribute_regions(&regions, &sources, &ranges),
         })
     }
 
@@ -588,6 +660,27 @@ impl Target {
     /// every region and their summary; for a dump without a memory-info
     /// list, the captured range holding `address`, or every one.
     pub fn user_address_report(&self, address: Option<VirtAddr>) -> Result<UserAddressReport> {
+        if self.phys.is_user_live() {
+            return Ok(match address {
+                Some(address) => {
+                    let region = self.live_user_region(address.0)?;
+                    UserAddressReport::Region {
+                        address,
+                        address_captured: region
+                            .as_ref()
+                            .is_some_and(|region| region.captured != 0),
+                        region,
+                    }
+                }
+                None => {
+                    let map = self.user_address_map()?;
+                    UserAddressReport::Map {
+                        summary: summarize(&map.regions),
+                        regions: map.regions,
+                    }
+                }
+            });
+        }
         let dump = self.user_dump().ok_or_else(not_a_user_dump)?;
         if dump.info().regions.is_none() {
             let ranges = self.user_captured_ranges()?;
@@ -613,6 +706,60 @@ impl Target {
                 regions: map.regions,
             },
         })
+    }
+
+    /// The live process's region holding `address`, attributed to its use,
+    /// from its own `VirtualQuery` answer rather than a walk of the whole
+    /// address space: a stack or heap allocation is recognized by querying
+    /// the stack tops and heap ranges, and only when nothing cheaper explains
+    /// the region. `None` past the top of user space, which no query answers.
+    fn live_user_region(&self, address: u64) -> Result<Option<UserRegion>> {
+        let Some(Ok(query)) = self.phys.user_live_query(address) else {
+            return Ok(None);
+        };
+        let region = MemoryRegion::from(query);
+        let sources = if region.state == MEM_FREE {
+            UsageSources::default()
+        } else {
+            self.user_usage_sources()?
+        };
+        // The base of the allocation holding `address`, when one does.
+        let allocation_of = |address: u64| match self.phys.user_live_query(address) {
+            Some(Ok(query)) if query.state != MEM_FREE => Some(query.allocation_base),
+            _ => None,
+        };
+        let (usage, detail) = region_usage(
+            &region,
+            &sources,
+            |allocation| {
+                sources
+                    .stacks
+                    .iter()
+                    .find(|stack| {
+                        stack.high.checked_sub(1).and_then(allocation_of) == Some(allocation)
+                    })
+                    .map(|stack| stack.thread.clone())
+            },
+            |allocation| {
+                sources.heaps.iter().enumerate().find_map(|(index, heap)| {
+                    std::iter::once(heap.handle)
+                        .chain(heap.extents.iter().map(|(start, _)| *start))
+                        .any(|start| allocation_of(start) == Some(allocation))
+                        .then_some((index, heap.handle))
+                })
+            },
+        );
+        Ok(Some(UserRegion {
+            usage,
+            detail,
+            // Live memory is readable where it is committed.
+            captured: if region.state == MEM_COMMIT {
+                region.size
+            } else {
+                0
+            },
+            region,
+        }))
     }
 
     /// The memory ranges the dump captured, attributed by what holds their

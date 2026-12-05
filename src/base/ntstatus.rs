@@ -1,5 +1,6 @@
 //! Windows error names from the Windows SDK `ntstatus.h` and `winerror.h`.
 
+pub const DBG_CONTINUE: u32 = 0x0001_0002;
 pub const STATUS_WX86_SINGLE_STEP: u32 = 0x4000_001E;
 pub const STATUS_WX86_BREAKPOINT: u32 = 0x4000_001F;
 pub const DBG_PRINTEXCEPTION_C: u32 = 0x4001_0006;
@@ -7,6 +8,7 @@ pub const DBG_PRINTEXCEPTION_WIDE_C: u32 = 0x4001_000A;
 pub const STATUS_GUARD_PAGE_VIOLATION: u32 = 0x8000_0001;
 pub const STATUS_BREAKPOINT: u32 = 0x8000_0003;
 pub const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
+pub const DBG_EXCEPTION_NOT_HANDLED: u32 = 0x8001_0001;
 pub const STATUS_UNSUCCESSFUL: u32 = 0xC000_0001;
 pub const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005;
 pub const STATUS_IN_PAGE_ERROR: u32 = 0xC000_0006;
@@ -18,6 +20,31 @@ pub const STATUS_INTEGER_OVERFLOW: u32 = 0xC000_0095;
 pub const STATUS_PRIVILEGED_INSTRUCTION: u32 = 0xC000_0096;
 pub const STATUS_STOWED_EXCEPTION: u32 = 0xC000_027B;
 pub const STATUS_STACK_BUFFER_OVERRUN: u32 = 0xC000_0409;
+
+/// The `ExceptionInformation[0]` of the `STATUS_BREAKPOINT` that Windows on
+/// ARM64 raises for a hardware watchpoint hit (`BREAKPOINT_HW_WATCH`, with
+/// the address accessed in `[1]`) and a hardware breakpoint hit
+/// (`BREAKPOINT_HW_BREAK`), as ksarm64.h defines them. Windows on x64
+/// raises `STATUS_SINGLE_STEP` for both.
+pub const BREAKPOINT_HW_WATCH: u64 = 6;
+pub const BREAKPOINT_HW_BREAK: u64 = 7;
+
+/// `code`, raised with `parameters`, as the trap it is to the debugger: a
+/// WOW64 thread's x86 single step and breakpoint are the native ones,
+/// whatever code Windows gave them, and a hardware breakpoint or watchpoint
+/// hit that Windows on ARM64 reports as a breakpoint of its own type is the
+/// debug trap x64 reports it as. Taken for a `brk`, the hit would be
+/// resumed as one that no breakpoint is at.
+pub fn native_trap_code(code: u32, parameters: &[u64]) -> u32 {
+    match (code, parameters.first()) {
+        (STATUS_WX86_SINGLE_STEP, _) => STATUS_SINGLE_STEP,
+        (STATUS_WX86_BREAKPOINT, _) => STATUS_BREAKPOINT,
+        (STATUS_BREAKPOINT, Some(&(BREAKPOINT_HW_WATCH | BREAKPOINT_HW_BREAK))) => {
+            STATUS_SINGLE_STEP
+        }
+        (code, _) => code,
+    }
+}
 
 const NTSTATUS_NAMES: &[(u32, &str)] = &[
     (0x0000_0000, "STATUS_SUCCESS"),

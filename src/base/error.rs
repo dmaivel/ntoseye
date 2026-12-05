@@ -52,6 +52,15 @@ pub enum Error {
     #[error("KD protocol failure: kernel returned NTSTATUS {ntstatus:#x} for api {api:#x}")]
     KdStatus { ntstatus: u32, api: u32 },
 
+    #[error("dbgsrv protocol failure: {0}")]
+    Dbgsrv(String),
+    #[error("dbgsrv protocol failure: {method}(stub {stub:#x}) failed: HRESULT {status:#010x}")]
+    DbgsrvStatus {
+        method: &'static str,
+        stub: u16,
+        status: u32,
+    },
+
     #[error("breakpoint: {0}")]
     Breakpoint(String),
 
@@ -90,6 +99,10 @@ pub enum Error {
     #[error("target is running; `break` first, or wait for the next stop. {0}")]
     TargetRunning(&'static str),
 
+    /// A live user-mode process has already terminated.
+    #[error("the process exited ({0:#x})")]
+    ProcessExited(u32),
+
     #[error("the current backend does not support register writes")]
     RegisterWriteUnsupported,
 
@@ -108,14 +121,14 @@ pub enum Error {
     #[error("ntoskrnl not found")]
     NtoskrnlNotFound,
 
-    /// A kernel operation on a user-mode minidump.
-    #[error("this needs a kernel target; a user-mode minidump holds one process and no kernel")]
+    /// A kernel operation on a user-mode target (a minidump or a live process).
+    #[error("this needs a kernel target; a user-mode target has one process and no kernel")]
     KernelRequired,
 
-    /// A physical-memory or page-table operation on a user-mode minidump.
+    /// A physical-memory or page-table operation on a user-mode target.
     #[error(
-        "a user-mode minidump holds captured process memory by virtual address; it has no \
-         physical memory or page tables"
+        "a user-mode target reads process memory by virtual address; it has no physical \
+         memory or page tables"
     )]
     NoPhysicalMemory,
 

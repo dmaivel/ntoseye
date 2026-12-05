@@ -21,7 +21,7 @@ use crate::base::error::Error;
 use crate::hosts::cli;
 use crate::hosts::repl::open_session;
 use crate::nt::target::meta::{ErrorCode, decode_error_code};
-use crate::{Backend, TargetSpec};
+use crate::{Backend, DbgsrvTarget, TargetSpec};
 
 pub mod args;
 pub mod breakpoints;
@@ -147,11 +147,16 @@ pub fn err(core: Error) -> PyErr {
         | Error::InvalidRange => ErrorKind::MemoryAccess,
         Error::TargetRunning(_) => ErrorKind::TargetRunning,
         Error::SymbolNotFound(_) => ErrorKind::SymbolNotFound,
-        // Only a user-mode minidump refuses so: point at what it does have.
+        // Only a user-mode target refuses so: point at what it does have.
         Error::KernelRequired => {
             return error(
                 ErrorKind::Ntoseye,
-                format!("{core}; Debugger.user_dump has its process and threads"),
+                format!(
+                    "{core}; on a user-mode minidump, Debugger.user_dump has its process \
+                     and threads; on a live process (dbgsrv), read its threads and \
+                     registers with Debugger.eval (\"@rip\", \"$tid\") and \
+                     Debugger.command (\"~\", \"r\", \"k\")"
+                ),
             );
         }
         _ => ErrorKind::Ntoseye,
@@ -197,21 +202,28 @@ pub fn plain_dict<'py, T: ToValue>(py: Python<'py>, value: &T) -> PyResult<Plain
 
 /// Attach to a guest and return a `Debugger`.
 ///
-/// `backend` is one of `"kd"` (default), `"kdnet"`, `"gdb"`, `"memory"`, or
-/// `"dmp"`. `connect` is the backend target: a socket path or address for
-/// kd/kdnet/gdb, or the dump file path for dmp: a kernel crash dump, or a
-/// Windows user-mode minidump, whose process and threads `Debugger.user_dump`
-/// holds. Without `connect`, the function uses the default of the backend,
-/// but dmp has no default and needs a path. kdnet needs `key`.
+/// `backend` is one of `"kd"` (default), `"kdnet"`, `"gdb"`, `"dbgsrv"`,
+/// `"memory"`, or `"dmp"`. `connect` is the backend target: a socket path or
+/// address for kd/kdnet/gdb, a process-server endpoint for dbgsrv
+/// (`tcp:server=<host>,port=<port>` or `npipe:[server=<host>,]pipe=<name>`,
+/// with an optional `,password=<secret>`), or the dump file path for dmp: a
+/// kernel crash dump, or a Windows user-mode minidump, whose process and
+/// threads `Debugger.user_dump` holds. Without `connect`, the function uses the
+/// default of the backend, but dmp has no default and needs a path, and so
+/// does dbgsrv. kdnet needs `key`.
 /// `memory_source` is `auto`, `host`, or `kd` for KD/KDNET.
 /// `kd_handshake_timeout` is keyword-only: positive integer seconds for the
 /// initial KD/KDNET handshake. It overrides `NTOSEYE_KD_TIMEOUT`; `None` uses
 /// the environment variable or the 8-second default. Other backends reject it.
+/// `pid` and `create` are the dbgsrv backend's target: the process id to
+/// attach to, or the command line to start under the debugger, exactly one of
+/// them, and neither for any other backend.
 ///
 /// For kd/kdnet/gdb, the function takes an instance lock for the target before
 /// it makes the backend, so a second live attach to the same target fails
 /// immediately without interfering with the handshake that the first session
-/// owns. The memory and dmp backends are passive.
+/// owns. A dbgsrv `pid` attach takes one for that process on that server.
+/// The memory and dmp backends are passive.
 #[pyfunction]
 #[pyo3(signature = (
     backend=AttachBackend(Some(Backend::Kd)),
@@ -220,6 +232,8 @@ pub fn plain_dict<'py, T: ToValue>(py: Python<'py>, value: &T) -> PyResult<Plain
     memory_source=KdMemorySource::Auto,
     *,
     kd_handshake_timeout: "int | None" = None,
+    pid: "int | None" = None,
+    create: "str | None" = None,
 ))]
 fn attach(
     py: Python<'_>,
@@ -228,19 +242,64 @@ fn attach(
     key: Option<&str>,
     memory_source: KdMemorySource,
     #[pyo3(from_py_with = handshake_timeout_arg)] kd_handshake_timeout: Option<u64>,
+    pid: Option<u32>,
+    create: Option<&str>,
 ) -> PyResult<Debugger> {
     let spec = match backend.0 {
-        Some(backend) => TargetSpec::Live {
-            backend,
-            connect: connect.map(str::to_string),
-            kdnet_key: key.map(str::to_string),
-            memory_source,
-            kd_handshake_timeout,
-        },
+        Some(Backend::DbgSrv) => {
+            for (name, given) in [
+                ("key", key.is_some()),
+                ("memory_source", memory_source != KdMemorySource::Auto),
+                ("kd_handshake_timeout", kd_handshake_timeout.is_some()),
+            ] {
+                if given {
+                    return Err(PyValueError::new_err(format!(
+                        "the dbgsrv backend does not use {name}"
+                    )));
+                }
+            }
+            let connect = connect.ok_or_else(|| {
+                PyValueError::new_err(
+                    "the dbgsrv backend needs its process server's endpoint: \
+                     connect=\"tcp:server=<host>,port=<port>\" or \
+                     connect=\"npipe:[server=<host>,]pipe=<name>\"",
+                )
+            })?;
+            let target =
+                DbgsrvTarget::from_options(pid, create.map(str::to_string)).map_err(err)?;
+            TargetSpec::Dbgsrv {
+                connect: connect.to_string(),
+                target,
+            }
+        }
+        Some(backend) => {
+            if pid.is_some() {
+                return Err(PyValueError::new_err(
+                    "pid is only valid for the dbgsrv backend",
+                ));
+            }
+            if create.is_some() {
+                return Err(PyValueError::new_err(
+                    "create is only valid for the dbgsrv backend",
+                ));
+            }
+            TargetSpec::Live {
+                backend,
+                connect: connect.map(str::to_string),
+                kdnet_key: key.map(str::to_string),
+                memory_source,
+                kd_handshake_timeout,
+            }
+        }
         None => {
             if kd_handshake_timeout.is_some() {
                 return Err(PyValueError::new_err(
                     "kd_handshake_timeout is only valid for kd and kdnet backends",
+                ));
+            }
+            if pid.is_some() || create.is_some() {
+                return Err(PyValueError::new_err(
+                    "pid and create are only valid for the dbgsrv backend",
                 ));
             }
             let path = connect.ok_or_else(|| {
