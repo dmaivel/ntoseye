@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import sys
 from pathlib import Path
 
 import pytest
@@ -62,9 +63,14 @@ def test_attach_rejects_kd_handshake_timeout_for_dump(tmp_path: Path) -> None:
 
 def test_attach_positive_kd_handshake_timeout_reaches_connection(tmp_path: Path) -> None:
     # macOS refuses the long temporary path before looking for the socket,
-    # so match only that the attach got as far as connecting.
-    with pytest.raises(ntoseye.NtoseyeError, match="KD serial socket"):
-        ntoseye.attach("kd", str(tmp_path / "missing.sock"), None, "auto", kd_handshake_timeout=1)
+    # so match only that the attach got as far as connecting. On Windows the
+    # endpoint is a named pipe, which a bare name selects.
+    if sys.platform == "win32":
+        endpoint, kind = f"ntoseye-missing-{tmp_path.name}", "KD serial pipe"
+    else:
+        endpoint, kind = str(tmp_path / "missing.sock"), "KD serial socket"
+    with pytest.raises(ntoseye.NtoseyeError, match=kind):
+        ntoseye.attach("kd", endpoint, None, "auto", kd_handshake_timeout=1)
 
 
 def test_decode_error_needs_no_target() -> None:

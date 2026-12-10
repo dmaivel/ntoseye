@@ -184,6 +184,10 @@ jobs:
             container: quay.io/pypa/manylinux_2_28_aarch64
           - runner: macos-15
             label: macos-arm64
+          - runner: windows-2025
+            label: windows-x86_64
+          - runner: windows-11-arm
+            label: windows-arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -203,16 +207,23 @@ jobs:
       # twine check validates metadata only; the target-free tests in a clean
       # venv prove the wheel installs, imports, ships a stub matching its
       # extension, and installs a working `ntoseye` command. `-I` keeps the
-      # source tree off `sys.path`.
+      # source tree off `sys.path`. bash on every runner, so Windows runs the
+      # same script, with the venv's programs in `Scripts`.
       - name: Check and import-test wheel
         working-directory: python
+        shell: bash
         run: |
           python -m pip install --quiet twine
           python -m twine check dist/*
           python -m venv "$RUNNER_TEMP/smoke"
-          "$RUNNER_TEMP/smoke/bin/python" -m pip install --quiet dist/*.whl pytest
-          "$RUNNER_TEMP/smoke/bin/python" -I -m pytest -q -p no:cacheprovider tests/test_surface.py
-          "$RUNNER_TEMP/smoke/bin/ntoseye" --version
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bin="$(cygpath -u "$RUNNER_TEMP")/smoke/Scripts"
+          else
+            bin="$RUNNER_TEMP/smoke/bin"
+          fi
+          "$bin/python" -m pip install --quiet dist/*.whl pytest
+          "$bin/python" -I -m pytest -q -p no:cacheprovider tests/test_surface.py
+          "$bin/ntoseye" --version
       - name: Upload wheel
         uses: actions/upload-artifact@v4
         with:

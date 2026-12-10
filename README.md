@@ -71,11 +71,12 @@ The columns are the kernel's architecture. On x64 Windows, [32-bit (WOW64) proce
 
 ## Install
 
-`ntoseye` runs on Linux (x86-64, ARM64), on macOS on Apple Silicon, and on Windows on x86-64. Prebuilt binaries and wheels cover Linux and macOS; on Windows, install with [cargo](#cargo) or build from source. Every method below installs the same debugger; they differ in whether it embeds Python, which [custom commands](https://ntoseye.com/scripting/commands/) need, and in what they need installed first:
+`ntoseye` runs on Linux (x86-64, ARM64), on macOS on Apple Silicon, and on Windows (x86-64, ARM64). Every method below installs the same debugger; they differ in whether it embeds Python, which [custom commands](https://ntoseye.com/scripting/commands/) need, and in what they need installed first:
 
 | Method | Custom commands | Needs |
 |---|---|---|
-| [Shell script](#shell-script) | no | nothing |
+| [Shell script](#shell-script), on Linux and macOS | no | nothing |
+| [PowerShell script](#powershell-script), on Windows | no | nothing |
 | [uv or pipx](#uv-or-pipx) | yes | Python 3.9 or newer |
 | [cargo](#cargo) | yes | Rust, and Python 3.9 or newer with its development files (`python3-dev` on Debian and Ubuntu) |
 | [pip](#python-sdk), for the Python SDK | yes | Python 3.9 or newer |
@@ -87,6 +88,14 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/dmaivel/ntoseye/release
 ```
 
 Installs a prebuilt binary to `~/.local/bin`.
+
+### PowerShell script
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/dmaivel/ntoseye/releases/latest/download/ntoseye-installer.ps1 | iex"
+```
+
+Installs a prebuilt binary to `%USERPROFILE%\.local\bin`.
 
 ### uv or pipx
 

@@ -41,9 +41,10 @@ jobs:
           - os: macos-latest
             label: dist
             features: --no-default-features --features cli,mcp,dap,gdbserver
-          # Windows is built and tested here but not released: no prebuilt
-          # binary or wheel, so `cargo install` and source builds only.
           - os: windows-latest
+            label: dist
+            features: --no-default-features --features cli,mcp,dap,gdbserver
+          - os: windows-11-arm
             label: dist
             features: --no-default-features --features cli,mcp,dap,gdbserver
           # What `cargo install ntoseye` and a plain `cargo build` produce:
@@ -58,10 +59,6 @@ jobs:
           - os: windows-latest
             label: default
             features: ""
-          # Windows on ARM64 is built and tested here, not released yet.
-          - os: windows-11-arm
-            label: dist
-            features: --no-default-features --features cli,mcp,dap,gdbserver
           - os: windows-11-arm
             label: default
             features: ""

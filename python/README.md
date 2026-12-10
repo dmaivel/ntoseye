@@ -94,7 +94,8 @@ needs no root for UTM on macOS and is required for a remote target.
 The workflow `.github/workflows/release.yml` builds the release wheels with `PyO3/maturin-action` on native GitHub runners:
 
 - The Linux x86-64 and ARM64 wheels build on `ubuntu-22.04` and `ubuntu-24.04-arm` inside the `quay.io/pypa/manylinux_2_28_*` images, which makes them `manylinux_2_28` wheels.
-- The Apple Silicon wheel builds on the native ARM64 `macos-14` runner.
+- The Apple Silicon wheel builds on the native ARM64 `macos-15` runner.
+- The Windows x86-64 and ARM64 wheels build on the native `windows-2025` and `windows-11-arm` runners.
 
 Before the upload, each wheel must pass `twine check` and the target-free tests (`tests/test_surface.py`) in a clean virtual environment.
 
