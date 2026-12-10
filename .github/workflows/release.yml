@@ -101,6 +101,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      # GitHub drops a job output that looks like it holds a secret (the
+      # release notes once said `password=`), with only a warning in the plan
+      # job. With the plan gone, the binary builds' conditions are false and
+      # they are skipped, so stop here instead.
+      - name: Check that the plan reached this job
+        env:
+          PLAN: ${{ needs.plan.outputs.val }}
+        run: |
+          test -n "$PLAN" || {
+            echo "the plan job's output 'val' is empty: GitHub dropped it as a possible secret (see the plan job's warnings); reword what it matched, usually in the release notes" >&2
+            exit 1
+          }
       - name: Validate workspace and tag versions
         env:
           PUBLISHING: ${{ needs.plan.outputs.publishing }}
@@ -365,8 +377,10 @@ jobs:
       - build-global-artifacts
       - validate-release
       - build-python-wheels
-    # Only publish a GitHub Release after binaries and both wheels succeeded.
-    if: ${{ always() && needs.plan.result == 'success' && needs.validate-release.result == 'success' && needs.build-python-wheels.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
+    # Only publish a GitHub Release after the binaries, the installers and the
+    # wheels all built: a release always has them, so a skipped build is a
+    # failure, not "nothing to build".
+    if: ${{ always() && needs.plan.result == 'success' && needs.validate-release.result == 'success' && needs.build-python-wheels.result == 'success' && needs.plan.outputs.publishing == 'true' && needs.build-global-artifacts.result == 'success' && needs.build-local-artifacts.result == 'success' }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     runs-on: "ubuntu-22.04"
