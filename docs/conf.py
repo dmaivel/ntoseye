@@ -18,6 +18,7 @@ extensions = [
     "notfound.extension",
     "sphinx.ext.intersphinx",
     "ntoseye_docs",
+    "ntoseye_theme",
 ]
 
 # A toolchain virtualenv kept in `docs/.venv`, or `wrangler dev`'s local state
@@ -30,19 +31,20 @@ myst_heading_anchors = 4
 
 intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 python_use_unqualified_type_names = True
+# A class page's contents list its members by their own names.
+toc_object_entries_show_parents = "hide"
 # Private SDK types (`_F`, `_Completion`) appear in signatures but are not
 # documented on purpose.
 nitpick_ignore_regex = [("py:class", r"_\w+")]
 
-html_theme = "furo"
+# docs/_themes/ntoseye, which ntoseye_theme.py registers.
+html_theme = "ntoseye"
 # The site is built with `-b dirhtml` and served from the domain root, so pages
 # are `ntoseye.com/<path>/`, the URLs Cloudflare serves without a redirect.
 html_baseurl = "https://ntoseye.com/"
-html_static_path = ["_static"]
 # Cloudflare reads `_redirects` from the site's root, so old URLs of moved
 # pages keep working.
 html_extra_path = ["_redirects"]
-html_js_files = ["sidebar-scroll.js"]
 
 # Cloudflare serves /404.html for any missing path, at any depth, so its links
 # must be absolute. The extension's default prefix is Read the Docs' /en/latest/.
@@ -53,8 +55,33 @@ notfound_context = {
 }
 html_title = "ntoseye"
 html_logo = "../media/ntoseye.svg"
-html_theme_options = {
-    "source_repository": "https://github.com/dmaivel/ntoseye/",
-    "source_branch": "master",
-    "source_directory": "docs/",
-}
+
+# The top bar's tabs: each one's title, the page it opens, and the captions of
+# index.md's toctrees whose pages its sidebar lists. The footer links the
+# Resources toctree's, so the sidebar leaves them out (title None).
+ntoseye_tabs = [
+    (
+        "Docs",
+        "index",
+        [
+            "Getting started",
+            "Setting up a target",
+            "Using ntoseye",
+            "Platform topics",
+            "VBS and the Windows hypervisor",
+            "Integrations",
+            "Internals",
+        ],
+    ),
+    ("Commands", "reference/commands/index", ["Reference"]),
+    ("Python", "scripting/sdk", ["Scripting"]),
+    (None, None, ["Resources"]),
+]
+ntoseye_links = [
+    ("Changelog", "changelog"),
+    ("GitHub", "https://github.com/dmaivel/ntoseye"),
+]
+ntoseye_edit = "https://github.com/dmaivel/ntoseye/edit/master/docs/"
+# ntoseye_docs.py writes these at build time.
+ntoseye_generated = ["reference/commands/", "reference/command-line/", "reference/sdk/"]
+ntoseye_edit_sources = {"changelog": "../CHANGELOG.md"}

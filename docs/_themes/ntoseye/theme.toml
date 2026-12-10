@@ -1,0 +1,16 @@
+# ntoseye.com's theme: light and dark colours, IBM Plex, a top bar of tabs and
+# three columns (the tab's pages, the page, its contents), over Sphinx's basic
+# theme. The tabs and the sidebar come from `ntoseye_tabs` in conf.py, which
+# ntoseye_theme.py turns into the page's `ntoseye_*` template variables.
+[theme]
+inherit = "basic"
+stylesheets = ["basic.css", "ntoseye.css"]
+sidebars = []
+# The code colours: One Light (ntoseye_theme.OneLight) and One Dark;
+# layout.html's ntoseyeTheme switches the dark sheet with the page's theme.
+pygments_style = { default = "ntoseye_theme.OneLight", dark = "one-dark" }
+
+[options]
+# The column's width is ntoseye.css's; basic.css would bound the body too.
+body_min_width = "0"
+body_max_width = "none"

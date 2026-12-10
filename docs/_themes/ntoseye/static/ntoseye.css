@@ -1,0 +1,360 @@
+/* ntoseye.com: light and dark colours, IBM Plex, a top bar of tabs and three
+ * columns, with the parts Sphinx writes (signatures, admonitions, the search
+ * page) drawn to match. basic.css comes before this file. */
+
+/* IBM Plex, served from here (fonts/, with its licence). */
+@font-face {
+  font-family: "IBM Plex Sans"; font-style: normal; font-weight: 100 700; font-display: swap;
+  src: url("fonts/ibm-plex-sans.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono"; font-style: normal; font-weight: 400; font-display: swap;
+  src: url("fonts/ibm-plex-mono-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("fonts/ibm-plex-mono-500.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono"; font-style: italic; font-weight: 400; font-display: swap;
+  src: url("fonts/ibm-plex-mono-400-italic.woff2") format("woff2");
+}
+
+/* Light and dark. The tint is the focus ring's and the notes'; the warning
+ * colour is the cautions'. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fbfaf7, #1d1f24);
+  --panel: light-dark(#f3f1ea, #24272d);
+  --raised: light-dark(#ffffff, #2c2f36);
+  --ink: light-dark(#1d1f24, #f5f3eb);
+  --muted: light-dark(#63656c, #a8a59c);
+  --rule: light-dark(#e4e1d7, #33363d);
+  --rule-strong: light-dark(#c9c5b8, #4b4e56);
+  --tint: light-dark(#5b62d6, #8e96ff);
+  --warn: light-dark(#b7791f, #e0b04f);
+  --mark: light-dark(#fbe7a1, #5c4a12);
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  --sans: "IBM Plex Sans", system-ui, sans-serif;
+  --column: 1320px;
+  --radius: 8px;
+  --bar: 61px;
+}
+/* The visitor's own choice (layout.html's ntoseyeTheme), over the system's. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+.only-dark { display: none; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .only-dark { display: revert; }
+  :root:not([data-theme="light"]) .only-light { display: none; }
+}
+:root[data-theme="dark"] .only-dark { display: revert; }
+:root[data-theme="dark"] .only-light { display: none; }
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+  background: var(--bg); color: var(--ink);
+  font: 16px/1.6 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+/* The columns run down to the footer on a short page. */
+main { flex: 1; display: flex; flex-direction: column; }
+main > .docs { flex: 1; }
+/* basic.css colours visited links the browser's purple. */
+a, a:visited { color: inherit; text-decoration: none; }
+:focus-visible { outline: 2px solid var(--tint); outline-offset: 2px; }
+::selection { background: color-mix(in srgb, var(--tint) 30%, transparent); }
+/* Thin scrollbars in the rule colour, for the page and everything that
+ * scrolls in it (the sidebar, the contents, code, tables, the tabs). */
+* { scrollbar-width: thin; scrollbar-color: var(--rule-strong) transparent; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--rule-strong); border: 3px solid transparent; border-radius: 8px; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+h1, h2, h3 { text-wrap: balance; }
+code, kbd, pre, tt { font-family: var(--mono); }
+code { font-size: 0.9em; }
+:not(pre) > code {
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+pre { margin: 0; font: 13.5px/1.65 var(--mono); white-space: pre; overflow-x: auto; }
+pre code { font: inherit; }
+.skip { position: absolute; left: -9999px; }
+.skip:focus { left: 16px; top: 12px; z-index: 20; padding: 6px 12px; background: var(--raised); border: 1px solid var(--rule); border-radius: 6px; }
+
+/* The page's column. */
+.frame { width: 100%; max-width: var(--column); margin: 0 auto; padding-inline: 32px; }
+
+/* Top bar */
+.top {
+  position: sticky; top: 0; z-index: 10;
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5); backdrop-filter: blur(14px) saturate(1.5);
+  border-bottom: 1px solid var(--rule);
+}
+.top .frame { display: flex; align-items: center; gap: 28px; min-height: 60px; }
+.brand { display: inline-flex; align-items: center; }
+.brand img { display: block; width: auto; height: 46px; }
+/* The release these pages are for, beside the search: its changelog section. */
+.seek { display: flex; align-items: center; gap: 10px; }
+.top a.version {
+  font: 500 11.5px/1 var(--mono); color: var(--muted); white-space: nowrap;
+  border: 1px solid var(--rule); background: var(--panel); border-radius: 4px; padding: 4px 6px;
+}
+.top a.version:hover { color: var(--ink); border-color: var(--rule-strong); }
+.nav { display: flex; gap: 2px; font-size: 15px; }
+.nav a { color: var(--muted); padding: 5px 10px; border-radius: 6px; white-space: nowrap; }
+.nav a:hover { color: var(--ink); background: var(--panel); }
+.nav a.on { color: var(--ink); font-weight: 500; }
+.spacer { flex: 1; }
+.top-actions { display: flex; align-items: center; gap: 4px; }
+.kbd {
+  font: 11px var(--mono); color: var(--muted);
+  border: 1px solid var(--rule); border-radius: 4px; padding: 1px 6px; background: var(--panel);
+}
+.icon-button {
+  display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0;
+  border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted); cursor: pointer;
+}
+.icon-button:hover { color: var(--ink); background: var(--panel); }
+.icon-button .ico { width: 16px; height: 16px; }
+#menu, .search-link { display: none; }
+
+/* The search field: `/` puts the cursor in it (Sphinx's doctools.js). */
+.top-search { position: relative; display: flex; align-items: center; margin: 0; }
+.top-search .ico { position: absolute; left: 10px; width: 15px; height: 15px; color: var(--muted); pointer-events: none; }
+.top-search input {
+  width: 240px; font: 14px var(--sans); color: var(--ink);
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 34px 6px 32px;
+  -webkit-appearance: none; appearance: none;
+}
+.top-search input::placeholder { color: var(--muted); }
+.top-search input:hover { border-color: var(--rule-strong); }
+.top-search input:focus { outline: 2px solid var(--tint); outline-offset: 1px; border-color: transparent; }
+.top-search input::-webkit-search-cancel-button { display: none; }
+.top-search .kbd { position: absolute; right: 8px; pointer-events: none; }
+.top-search input:focus + .kbd { display: none; }
+
+/* Footer */
+.foot { border-top: 1px solid var(--rule); color: var(--muted); font-size: 14px; }
+.foot .frame { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 32px; padding-top: 48px; padding-bottom: 56px; }
+.foot .brand img { height: 84px; }
+.foot p { margin: 12px 0 0; max-width: 32em; }
+.foot h4 { font: 500 14px var(--sans); color: var(--ink); margin: 4px 0 12px; }
+.foot div > a:not(.brand) { display: block; width: fit-content; margin: 6px 0; }
+.foot div > a:not(.brand):hover { color: var(--ink); }
+
+/* Docs: the sidebar, the page, its table of contents. */
+.docs { display: grid; grid-template-columns: 248px minmax(0, 1fr) 224px; }
+.docs > .pages, .docs > .toc { padding: 32px 0 48px; font-size: 14px; line-height: 1.5; }
+.docs > .pages { padding-right: 20px; border-right: 1px solid var(--rule); }
+.docs > .toc { padding-left: 20px; border-left: 1px solid var(--rule); }
+.docs > aside > nav { position: sticky; top: calc(var(--bar) + 24px); max-height: calc(100vh - var(--bar) - 48px); overflow-y: auto; overscroll-behavior: contain; }
+/* The sidebar's text, not its links' padding, lines up with the top bar's logo. */
+.pages nav { margin-left: -10px; padding-bottom: 8px; }
+.pages a { display: block; color: var(--muted); padding: 4px 10px; border-radius: 6px; }
+.pages a:hover { color: var(--ink); background: var(--panel); }
+.pages a.on { color: var(--ink); background: var(--panel); font-weight: 500; }
+.pages .sub { margin: 2px 0 6px 10px; padding-left: 8px; border-left: 1px solid var(--rule); }
+.pages .sub a { padding-block: 3px; }
+/* The lists under a page (the SDK's classes and results), each under a
+ * heading that folds it. */
+.pages details { margin: 2px 0; }
+.pages summary {
+  display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none;
+  font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+  padding: 8px 10px 4px; border-radius: 6px;
+}
+.pages summary::-webkit-details-marker { display: none; }
+.pages summary::before {
+  content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg); transition: transform 0.12s; flex: none;
+}
+.pages details[open] > summary::before { transform: rotate(45deg); }
+.pages summary span { margin-left: auto; font-weight: 400; letter-spacing: 0; }
+.pages summary:hover { color: var(--ink); }
+.pages code { background: none; border: 0; padding: 0; font-size: 12.5px; }
+.pages h5, .toc h5 { font: 500 11.5px var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 22px 10px 6px; }
+.pages h5:first-child { margin-top: 4px; }
+.toc h5 { margin: 4px 0 8px; }
+.toc ul { list-style: none; margin: 0; padding: 0; }
+.toc ul ul { padding-left: 12px; }
+/* Sphinx's contents start with the page's own title: the page's sections only. */
+.toc nav > ul > li > a { display: none; }
+.toc a { display: block; color: var(--muted); padding: 3px 0; overflow-wrap: anywhere; }
+.toc a:hover { color: var(--ink); }
+.toc code { background: none; border: 0; padding: 0; font-size: 12.5px; }
+.toc .edit { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--rule); }
+
+/* The page */
+.prose { padding: 36px 48px 72px; line-height: 1.7; min-width: 0; }
+.prose > section > h1, .prose > h1 { font: 600 38px/1.15 var(--sans); letter-spacing: -0.03em; margin: 0 0 24px; }
+.prose h2 { font: 600 25px/1.25 var(--sans); letter-spacing: -0.02em; margin: 48px 0 12px; }
+.prose h3 { font: 600 19px/1.4 var(--sans); margin: 32px 0 8px; }
+.prose h4 { font: 600 16px/1.4 var(--sans); margin: 24px 0 6px; }
+.prose :is(h1, h2, h3, h4, dt, [id]) { scroll-margin-top: calc(var(--bar) + 24px); }
+.prose p, .prose ul, .prose ol, .prose dl, .prose table, .prose pre, .prose blockquote { margin: 0 0 16px; }
+.prose ul, .prose ol { padding-left: 22px; }
+.prose li + li { margin-top: 4px; }
+.prose li > p { margin: 0 0 6px; }
+.prose li > p:last-child { margin: 0; }
+.prose a.reference, .prose :is(p, li, td, dd) a:not(.headerlink) { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; text-decoration-color: var(--rule-strong); }
+.prose a.reference:hover, .prose :is(p, li, td, dd) a:not(.headerlink):hover { text-decoration-color: currentColor; }
+.prose a:has(> code:only-child) { text-decoration: none; }
+/* A link to a command or an SDK name is its name, tinted (basic.css makes it bold). */
+.prose a.reference > code { color: var(--tint); font-weight: 500; }
+.pages a code, .toc a code, .pager a code { font-weight: inherit; }
+.prose a.reference:hover > code { border-color: var(--rule-strong); }
+.prose strong { font-weight: 600; }
+.prose img { max-width: 100%; height: auto; border: 1px solid var(--rule); border-radius: var(--radius); }
+.prose blockquote { padding: 0 0 0 16px; border-left: 2px solid var(--rule-strong); color: var(--muted); }
+.prose hr { border: 0; border-top: 1px solid var(--rule); margin: 32px 0; }
+.prose kbd { font: 12.5px var(--mono); border: 1px solid var(--rule-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: var(--raised); }
+.prose .rubric { font-weight: 600; margin: 24px 0 8px; }
+/* The permalink after a heading or a signature, shown on hover. */
+a.headerlink { color: var(--muted); font-weight: 400; margin-left: 0.35em; padding: 0 2px; text-decoration: none; }
+a.headerlink:hover { color: var(--ink); }
+
+/* Code blocks: the theme's code colours (pygments.css) on the panel. */
+.prose div[class^="highlight-"] { margin: 0 0 16px; }
+.prose div.highlight { background: none; }
+.prose div.highlight pre, .prose pre.literal-block {
+  margin: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); padding: 14px 16px;
+}
+.prose div.highlight pre > span:empty { display: none; }
+.prose .literal-block-wrapper { margin: 0 0 16px; }
+.prose .code-block-caption { font: 500 13px var(--mono); color: var(--muted); padding: 0 0 6px; }
+.prose span.highlighted { background: var(--mark); border-radius: 2px; }
+.prose .hll { background: color-mix(in srgb, var(--tint) 14%, transparent); }
+
+/* Tables */
+.prose table.docutils { border-collapse: collapse; width: 100%; font-size: 15px; display: block; overflow-x: auto; border: 0; }
+.prose table.docutils th, .prose table.docutils td { text-align: left; vertical-align: top; padding: 8px 14px 8px 0; border: 0; border-bottom: 1px solid var(--rule); background: none; }
+.prose table.docutils th { font: 500 13.5px var(--sans); color: var(--muted); }
+.prose table.docutils :is(th, td) > p:last-child { margin: 0; }
+.prose table.docutils img { border: 0; border-radius: 4px; }
+
+/* Notes, tips and warnings: the panel, edged in the tint or the warning colour. */
+.prose div.admonition {
+  margin: 0 0 16px; padding: 12px 16px; background: var(--panel);
+  border: 1px solid var(--rule); border-left: 3px solid var(--tint); border-radius: var(--radius);
+}
+.prose div.admonition:is(.warning, .caution, .danger, .error, .attention, .important) { border-left-color: var(--warn); }
+.prose div.admonition > :last-child { margin-bottom: 0; }
+.prose p.admonition-title { font: 500 12px var(--mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 4px; }
+.prose p.admonition-title::after { content: none; }
+
+/* Definition lists */
+.prose dl:not([class*="py"]):not(.std):not(.field-list) > dt { margin-top: 18px; font-weight: 500; }
+.prose dl:not([class*="py"]):not(.std):not(.field-list) > dd { margin: 4px 0 0 22px; color: var(--muted); }
+.prose dd > p:last-child { margin-bottom: 0; }
+
+/* REPL commands and the SDK's classes, functions and members: each one's
+ * signature on the panel, its text under it. */
+.prose dl:is(.std.command, .py) { margin: 0 0 28px; }
+.prose dl:is(.std.command, .py) > dt.sig {
+  display: block; margin: 0; padding: 8px 14px; font: 14px/1.6 var(--mono); text-indent: 0;
+  background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; overflow-wrap: anywhere;
+}
+.prose dl:is(.std.command, .py) > dt.sig:target { border-color: var(--tint); }
+.prose dt.sig .sig-name { font-weight: 600; color: var(--ink); background: none; }
+.prose dt.sig .sig-prename, .prose dt.sig .property, .prose dt.sig .sig-paren,
+.prose dt.sig .p, .prose dt.sig .o, .prose dt.sig .default_value, .prose dt.sig .sig-return-icon { color: var(--muted); }
+.prose dt.sig .sig-param, .prose dt.sig .n { font-style: normal; }
+.prose dt.sig .sig-paren { font-size: inherit; }
+.prose dt.sig a.reference { text-decoration: none; color: var(--tint); }
+.prose dt.sig a.reference:hover { text-decoration: underline; text-underline-offset: 3px; }
+.prose dt.sig code { background: none; border: 0; padding: 0; font-size: inherit; }
+.prose dl:is(.std.command, .py) > dd { margin: 12px 0 0 2px; }
+/* A REPL command: its name as the entry's heading, a hairline between one
+ * command and the next, so the name does not read as another code block. */
+.prose dl.std.command { margin: 0; padding: 4px 0 28px; }
+.prose dl.std.command + dl.std.command { border-top: 1px solid var(--rule); padding-top: 28px; }
+.prose dl.std.command > dt.sig {
+  background: none; border: 0; border-radius: 4px; padding: 0; margin: 0 -6px; padding-inline: 6px;
+  font: 600 18px/1.4 var(--mono); width: fit-content;
+}
+.prose dl.std.command > dt.sig:target { background: color-mix(in srgb, var(--tint) 14%, transparent); }
+.prose dl.std.command > dd { margin: 8px 0 0; }
+.prose dl.std.command > dd > :last-child { margin-bottom: 0; }
+/* A command's usage line, its first code block, wraps under itself rather
+ * than scrolling out of view. */
+.prose dl.std.command > dd > div[class^="highlight-"]:first-of-type pre {
+  white-space: pre-wrap; overflow-wrap: anywhere; padding-left: calc(16px + 2ch); text-indent: -2ch;
+}
+/* A class's members, each under its own signature, a step in. */
+.prose dl.py dd dl.py { margin: 20px 0 0; }
+.prose dl.py dd dl.py > dt.sig { background: none; border-color: transparent; border-top-color: var(--rule); border-radius: 0; padding: 10px 0 0; }
+.prose dl.py dd dl.py > dt.sig:target { background: color-mix(in srgb, var(--tint) 10%, transparent); }
+/* Parameters, returns, raises: a label beside its text. */
+.prose dl.field-list { display: grid; grid-template-columns: fit-content(30%) minmax(0, 1fr); gap: 4px 16px; margin: 12px 0 16px; }
+.prose dl.field-list > dt { font: 500 13.5px/1.9 var(--sans); color: var(--muted); padding: 0; background: none; }
+.prose dl.field-list > dt::after { content: none; }
+.prose dl.field-list > dd { margin: 0; }
+.prose dl.field-list > dd > ul { padding-left: 18px; }
+
+/* The previous and next pages. */
+.pager { display: flex; justify-content: space-between; gap: 16px; margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 15px; }
+.pager a { display: flex; flex-direction: column; gap: 2px; color: var(--ink); max-width: 48%; }
+.pager a[rel="next"] { text-align: right; margin-left: auto; }
+.pager a span { font-size: 13px; color: var(--muted); }
+.pager a:hover { color: var(--tint); }
+.pager code { background: none; border: 0; padding: 0; }
+
+/* The search page and the index Sphinx writes. */
+.prose #search-results h2 { margin-top: 32px; }
+.prose .search-summary { color: var(--muted); }
+.prose ul.search { list-style: none; padding: 0; margin: 16px 0 0; border-top: 1px solid var(--rule); }
+.prose ul.search li { margin: 0; padding: 12px 0; border-bottom: 1px solid var(--rule); background: none; }
+.prose ul.search li > a { font-weight: 500; text-decoration: none; }
+.prose ul.search li > a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.prose ul.search li p.context { margin: 4px 0 0; color: var(--muted); font-size: 14.5px; }
+.prose form.search, .prose #search-documentation ~ form { display: flex; gap: 8px; margin: 0 0 16px; }
+.prose input[type="text"], .prose input[type="search"] {
+  font: 15px var(--sans); color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 10px; min-width: 0; flex: 1;
+}
+.prose input[type="submit"] {
+  font: 500 15px var(--sans); color: var(--ink); background: var(--raised); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 16px; cursor: pointer;
+}
+.prose input[type="submit"]:hover { border-color: var(--rule-strong); }
+.prose table.indextable { display: table; }
+.prose table.indextable td { border: 0; padding: 2px 16px 2px 0; }
+
+/* Narrow screens: the tabs under the logo, the sidebar a menu, no contents column. */
+@media (max-width: 1100px) {
+  .docs { grid-template-columns: 232px minmax(0, 1fr); }
+  .docs > .toc { display: none; }
+  .top-search input { width: 180px; }
+}
+@media (max-width: 860px) {
+  /* The top bar is two rows here: a jump to a heading clears both. */
+  :root { --bar: 101px; }
+  .top .frame { flex-wrap: wrap; gap: 6px 16px; padding-top: 8px; padding-bottom: 6px; }
+  /* The tabs scroll sideways under a finger, with no bar under them. */
+  .top .nav { order: 3; flex-basis: 100%; margin: 0 -10px; overflow-x: auto; scrollbar-width: none; }
+  .top .nav::-webkit-scrollbar { display: none; }
+  .top-search { display: none; }
+  #menu, .search-link { display: inline-grid; }
+  .docs { grid-template-columns: minmax(0, 1fr); }
+  .docs > .pages { display: none; border-right: 0; border-bottom: 1px solid var(--rule); padding: 16px 0; }
+  .pages-open .docs > .pages { display: block; }
+  .docs > aside > nav { position: static; max-height: none; }
+  .prose { padding: 28px 0 56px; }
+  .foot .frame { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .foot-brand { grid-column: 1 / -1; }
+}
+@media (max-width: 540px) {
+  .frame { padding-inline: 20px; }
+  .prose { overflow-wrap: anywhere; }
+  .prose > section > h1, .prose > h1 { font-size: 30px; }
+  .prose pre { overflow-wrap: normal; }
+  .pager { flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}

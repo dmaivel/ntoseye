@@ -1,0 +1,156 @@
+{#- Every page: the top bar, the tab's sidebar, the page, its contents and the
+    footer, around basic/layout.html's head (the styles, the scripts and the
+    links Sphinx writes). The `ntoseye_*` variables are ntoseye_docs.py's. #}
+{%- extends "basic/layout.html" %}
+
+{%- block htmltitle %}
+    <title>{% if pagename == root_doc %}{{ docstitle|e }}{% else %}{{ title|striptags|e }} · {{ docstitle|e }}{% endif %}</title>
+{%- endblock %}
+
+{%- block extrahead %}
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)" data-scheme="light">
+    <meta name="theme-color" content="#1d1f24" media="(prefers-color-scheme: dark)" data-scheme="dark">
+    <link rel="preload" href="{{ pathto('_static/fonts/ibm-plex-sans.woff2', 1) }}" as="font" type="font/woff2" crossorigin>
+    <script>
+    // The page's theme: the system's, unless the visitor chose the other with
+    // the top bar's button ("light" or "dark", kept in localStorage). The
+    // choice goes on <html> for ntoseye.css, and into the media of every
+    // element that names a scheme and of Sphinx's dark code colours, so that
+    // each follows it rather than the system. Run before the page draws.
+    function ntoseyeTheme(theme) {
+      var root = document.documentElement;
+      if (theme) root.dataset.theme = theme; else delete root.dataset.theme;
+      document.querySelectorAll("[data-scheme], #pygments_dark_css").forEach(function (element) {
+        var scheme = element.dataset.scheme || "dark";
+        element.setAttribute("media", theme ? (scheme === theme ? "all" : "not all") : "(prefers-color-scheme: " + scheme + ")");
+      });
+    }
+    // Storage is refused where the visitor blocks it: the system's theme then.
+    try { ntoseyeTheme(localStorage.getItem("theme")); } catch (refused) {}
+    </script>
+    {{- super() }}
+{%- endblock %}
+
+{%- block header %}
+  <a class="skip" href="#main">Skip to the page</a>
+  <header class="top">
+    <div class="frame">
+      <a class="brand" href="{{ pathto(root_doc)|e }}"><img src="{{ logo_url|e }}" width="78" height="46" alt="ntoseye"></a>
+      <nav class="nav" aria-label="Site">
+        {%- for link in ntoseye_nav %}
+        <a href="{{ link.href|e }}"{% if link.active %} class="on" aria-current="page"{% endif %}>{{ link.title|e }}</a>
+        {%- endfor %}
+      </nav>
+      <span class="spacer"></span>
+      <div class="seek">
+        {%- if ntoseye_release %}
+        <a class="version" href="{{ ntoseye_release|e }}" title="What changed in v{{ release|e }}">v{{ release|e }}</a>
+        {%- endif %}
+        <form class="top-search" action="{{ pathto('search')|e }}" method="get" role="search">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <input type="search" name="q" placeholder="Search" aria-label="Search the documentation" autocomplete="off">
+          <span class="kbd" aria-hidden="true">/</span>
+        </form>
+      </div>
+      <div class="top-actions">
+        <a class="icon-button search-link" href="{{ pathto('search')|e }}" aria-label="Search the documentation">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.6 10.6 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </a>
+        <button type="button" class="icon-button" id="theme" aria-label="Switch between the light and dark themes">
+          <svg class="ico only-light" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.6A5.75 5.75 0 0 1 6.4 2.5a5.75 5.75 0 1 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <svg class="ico only-dark" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.75" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5v1.75M8 12.75v1.75M1.5 8h1.75M12.75 8h1.75M3.4 3.4l1.25 1.25M11.35 11.35l1.25 1.25M3.4 12.6l1.25-1.25M11.35 4.65l1.25-1.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+        <button type="button" class="icon-button" id="menu" aria-label="Show the pages" aria-controls="pages" aria-expanded="false">
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.25h11M2.5 8h11M2.5 11.75h11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+{%- endblock %}
+
+{%- block relbar1 %}{% endblock %}
+{%- block relbar2 %}{% endblock %}
+
+{%- block content %}
+  {%- macro page_link(item) -%}
+  <a href="{{ item.href|e }}"{% if item.on %} class="on"{% endif %}{% if item.current %} aria-current="page"{% endif %}>{{ item.title }}</a>
+  {%- endmacro %}
+  <main id="main">
+    <div class="frame docs">
+      <aside class="pages" id="pages">
+        <nav aria-label="Pages">
+          {%- for group in ntoseye_groups %}
+          <h5>{{ group.caption|e }}</h5>
+          {%- for entry in group.entries %}
+          {{ page_link(entry) }}
+          {%- if entry.groups %}
+          <div class="sub">
+            {%- for sub in entry.groups %}
+            {%- if sub.title %}
+            <details open>
+              <summary>{{ sub.title|e }}<span>{{ sub.entries|length }}</span></summary>
+              {%- for child in sub.entries %}
+              {{ page_link(child) }}
+              {%- endfor %}
+            </details>
+            {%- else %}
+            {%- for child in sub.entries %}
+            {{ page_link(child) }}
+            {%- endfor %}
+            {%- endif %}
+            {%- endfor %}
+          </div>
+          {%- endif %}
+          {%- endfor %}
+          {%- endfor %}
+        </nav>
+      </aside>
+      <article class="prose body" role="main">
+        {% block body %} {% endblock %}
+        {%- if prev or next %}
+        <nav class="pager" aria-label="Previous and next pages">
+          {%- if prev %}<a href="{{ prev.link|e }}" rel="prev"><span>Previous</span>{{ prev.title }}</a>{% else %}<span></span>{% endif %}
+          {%- if next %}<a href="{{ next.link|e }}" rel="next"><span>Next</span>{{ next.title }}</a>{% endif %}
+        </nav>
+        {%- endif %}
+      </article>
+      <aside class="toc">
+        <nav aria-label="On this page">
+          {%- if display_toc %}
+          <h5>On this page</h5>
+          {{ toc }}
+          {%- endif %}
+          {%- if ntoseye_edit %}
+          <a class="edit" href="{{ ntoseye_edit|e }}">Edit this page</a>
+          {%- endif %}
+        </nav>
+      </aside>
+    </div>
+  </main>
+{%- endblock %}
+
+{%- block footer %}
+  <footer class="foot">
+    <div class="frame">
+      <div class="foot-brand">
+        <a class="brand" href="{{ pathto(root_doc)|e }}"><img src="{{ logo_url|e }}" width="143" height="84" alt="ntoseye"></a>
+        <p>Cross-platform Windows debugger · MIT · v{{ release|e }}</p>
+      </div>
+      <div>
+        <h4>Project</h4>
+        <a href="https://github.com/dmaivel/ntoseye">GitHub</a>
+        <a href="https://github.com/dmaivel/ntoseye/releases">Releases</a>
+        <a href="{{ pathto('changelog')|e }}">Changelog</a>
+        <a href="https://github.com/dmaivel/ntoseye/issues">Bug reports</a>
+        <a href="https://github.com/dmaivel/ntoseye/discussions">Discussions</a>
+      </div>
+      <div>
+        <h4>Packages</h4>
+        <a href="https://pypi.org/project/ntoseye/">PyPI</a>
+        <a href="https://crates.io/crates/ntoseye">crates.io</a>
+        <a href="https://docs.rs/ntoseye/latest/ntoseye/">Rust crate API (docs.rs)</a>
+      </div>
+    </div>
+  </footer>
+{%- endblock %}
