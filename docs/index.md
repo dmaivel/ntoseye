@@ -59,9 +59,9 @@ For your own drivers, [private PDBs and local source](using/symbols.md) add sour
 | XP RTM | Untested | No |  |
 | 2000 |  | No |  |
 
-`ntoseye` runs on Linux (x86-64 and ARM64) and on macOS on Apple Silicon.
+`ntoseye` runs on Linux (x86-64 and ARM64), on macOS on Apple Silicon, and on Windows (x86-64 and ARM64).
 
-It sets up and works directly with [KVM/QEMU](setup/kvm-qemu.md) and [VMware Workstation](setup/vmware.md) on Linux and [UTM](setup/utm.md) on macOS. Any other machine, physical or virtual, connects over [KDNET](setup/kdnet.md).
+It sets up and works directly with [KVM/QEMU](setup/kvm-qemu.md) and [VMware Workstation](setup/vmware.md) on Linux and [UTM](setup/utm.md) on macOS. On Windows, it connects to QEMU, VMware Workstation, and Hyper-V guests over a [named pipe](setup/backends.md#supported-live-environments). Any other machine, physical or virtual, connects over [KDNET](setup/kdnet.md).
 
 ## Get involved
 
