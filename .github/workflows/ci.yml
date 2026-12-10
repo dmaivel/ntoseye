@@ -58,6 +58,13 @@ jobs:
           - os: windows-latest
             label: default
             features: ""
+          # Windows on ARM64 is built and tested here, not released yet.
+          - os: windows-11-arm
+            label: dist
+            features: --no-default-features --features cli,mcp,dap,gdbserver
+          - os: windows-11-arm
+            label: default
+            features: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
