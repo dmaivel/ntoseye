@@ -13,7 +13,9 @@ Keeping this file:
 - To release, rename "## Unreleased" to "## vX.Y.Z (YYYY-MM-DD)", the version in Cargo.toml. The release workflow refuses a tag whose version has no section here, or an empty one; dist publishes the section as the release notes, under the tag as the release title.
 -->
 
-## Unreleased
+## v0.54.0 (2026-12-10)
+
+ntoseye now supports running on Windows as the host, on x86-64 and ARM64, and debugging a live user-mode process on a Windows machine through `dbgsrv.exe`, from any host.
 
 ### Added
 
