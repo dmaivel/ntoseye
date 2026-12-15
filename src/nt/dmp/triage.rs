@@ -93,6 +93,8 @@ const UNLOADED_DRIVER_NAME_LEN: usize = 12;
 const UNLOADED_DRIVER_OFF_START: usize = 0x28;
 const UNLOADED_DRIVER_OFF_END: usize = 0x30;
 const MAX_UNLOADED_DRIVERS: usize = 50;
+/// The list's ULONG count, padded to 8 bytes; the entries follow it.
+const UNLOADED_DRIVERS_HEADER_SIZE: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct TriageBlock {
@@ -652,15 +654,19 @@ fn parse_prcb_info(
     })
 }
 
+/// The unloaded-driver list: a ULONG count padded to 8 bytes, then that
+/// many DUMP_UNLOADED_DRIVERS64 entries.
 fn parse_unloaded_drivers(mmap: &[u8], triage_hdr: &[u8]) -> Vec<UnloadedDriver> {
     let offset = read_u32(triage_hdr, TRIAGE_UNLOADED_DRIVERS_OFFSET) as usize;
-    if offset == 0 {
+    if offset == 0 || offset + UNLOADED_DRIVERS_HEADER_SIZE > mmap.len() {
         return Vec::new();
     }
+    let count = (read_u32(mmap, offset) as usize).min(MAX_UNLOADED_DRIVERS);
+    let entries = offset + UNLOADED_DRIVERS_HEADER_SIZE;
 
     let mut drivers = Vec::new();
-    for i in 0..MAX_UNLOADED_DRIVERS {
-        let entry = offset + i * UNLOADED_DRIVER_ENTRY_SIZE;
+    for i in 0..count {
+        let entry = entries + i * UNLOADED_DRIVER_ENTRY_SIZE;
         if entry + UNLOADED_DRIVER_ENTRY_SIZE > mmap.len() {
             break;
         }
@@ -747,6 +753,63 @@ pub fn make_triage_dump(blocks: &[TriageBlock], mem_regions: &[(u64, &[u8])]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::base::bytes::{write_u16, write_u32, write_u64};
+
+    /// The unloaded-driver list as a Windows 11 triage dump holds it: a
+    /// count padded to 8 bytes, then that many entries.
+    #[test]
+    fn unloaded_drivers_follow_their_count() {
+        let want = [
+            ("hiber_storpo", 0xffff_f802_42d7_0000, 0xffff_f802_42d8_6000),
+            ("hiber_storah", 0xffff_f802_424f_0000, 0xffff_f802_4252_e000),
+            ("dam.sys", 0xffff_f802_4000_0000, 0xffff_f802_4001_0000),
+        ];
+        const LIST: usize = 0x100;
+        let mut data = vec![0u8; 0x400];
+        // The count, then a stale entry past it that must not be read.
+        write_u32(&mut data, LIST, want.len() as u32);
+        for (i, (name, start, end)) in want
+            .iter()
+            .copied()
+            .chain([("stale.sys", 1, 2)])
+            .enumerate()
+        {
+            let entry = LIST + UNLOADED_DRIVERS_HEADER_SIZE + i * UNLOADED_DRIVER_ENTRY_SIZE;
+            let units: Vec<u16> = name.encode_utf16().collect();
+            // UNICODE_STRING64: lengths, then a pointer that is not text.
+            write_u16(&mut data, entry, 2 * units.len() as u16);
+            write_u16(&mut data, entry + 2, 2 * units.len() as u16);
+            write_u64(&mut data, entry + 8, 0xffff_ac84_136a_6360);
+            for (j, unit) in units.iter().enumerate() {
+                write_u16(&mut data, entry + UNLOADED_DRIVER_OFF_NAME + 2 * j, *unit);
+            }
+            write_u64(&mut data, entry + UNLOADED_DRIVER_OFF_START, start);
+            write_u64(&mut data, entry + UNLOADED_DRIVER_OFF_END, end);
+        }
+        let mut header = vec![0u8; 0x100];
+        write_u32(&mut header, TRIAGE_UNLOADED_DRIVERS_OFFSET, LIST as u32);
+
+        let got = parse_unloaded_drivers(&data, &header);
+        let got: Vec<_> = got
+            .iter()
+            .map(|driver| {
+                (
+                    driver.name.as_str(),
+                    driver.start_address,
+                    driver.end_address,
+                )
+            })
+            .collect();
+        assert_eq!(got, want);
+
+        // A list whose count lies past the file reads as none.
+        write_u32(
+            &mut header,
+            TRIAGE_UNLOADED_DRIVERS_OFFSET,
+            (data.len() - 4) as u32,
+        );
+        assert!(parse_unloaded_drivers(&data, &header).is_empty());
+    }
 
     #[test]
     fn is_triage_dump_detects_signature_and_type() {
