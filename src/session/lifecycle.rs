@@ -5,7 +5,24 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[cfg(not(target_os = "wasi"))]
 use single_instance::SingleInstance;
+
+/// A WASI module is the only instance its sandbox holds, and has no lock to
+/// share with another: a lock that always holds.
+#[cfg(target_os = "wasi")]
+struct SingleInstance;
+
+#[cfg(target_os = "wasi")]
+impl SingleInstance {
+    fn new(_key: &str) -> std::result::Result<Self, std::convert::Infallible> {
+        Ok(Self)
+    }
+
+    fn is_single(&self) -> bool {
+        true
+    }
+}
 
 use crate::arch::Arch;
 use crate::backend::dbg_backend::{BugcheckInfo, DebugBackend, DebugCapability};

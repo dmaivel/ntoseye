@@ -133,6 +133,7 @@ pub(super) fn download_job(job: &DownloadJob, pb: ProgressBar) -> Result<()> {
 /// root certificate in the system's store (hundreds of files) and starts
 /// the thread that drives its requests, and a shared client also keeps its
 /// connection to a symbol server open for the next request.
+#[cfg(not(target_os = "wasi"))]
 fn http_client() -> Result<&'static reqwest::blocking::Client> {
     static CLIENT: LazyLock<std::result::Result<reqwest::blocking::Client, String>> =
         LazyLock::new(|| {
@@ -145,6 +146,7 @@ fn http_client() -> Result<&'static reqwest::blocking::Client> {
         .map_err(|error| Error::DebugInfo(error.clone()))
 }
 
+#[cfg(not(target_os = "wasi"))]
 fn download_url_to_path(url: &str, path: &Path, filename: &str, pb: &ProgressBar) -> Result<()> {
     let response = http_client()?.get(url).send()?;
     let response = response.error_for_status()?;
@@ -174,11 +176,68 @@ fn download_url_to_path(url: &str, path: &Path, filename: &str, pb: &ProgressBar
     Ok(())
 }
 
+/// WASI has no sockets: the embedder fetches the URL for the module (the
+/// browser example with a synchronous request from its worker, so a symbol
+/// server reached through the page's own origin needs no CORS), and the
+/// body is written to the file as a download is.
+#[cfg(target_os = "wasi")]
+fn download_url_to_path(url: &str, path: &Path, filename: &str, pb: &ProgressBar) -> Result<()> {
+    pb.set_style(download_progress_style()?);
+    pb.set_message(format_progress_name(filename));
+    let body = wasi_http::get(url)?;
+    pb.set_length(body.len() as u64);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_path = unique_temp_path(path);
+    if let Err(error) = std::fs::write(&tmp_path, &body) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error.into());
+    }
+    std::fs::rename(&tmp_path, path)?;
+    pb.set_position(body.len() as u64);
+    Ok(())
+}
+
+/// The HTTP GET a WASI embedder provides, as the `ntoseye_host` imports.
+#[cfg(target_os = "wasi")]
+mod wasi_http {
+    use crate::base::error::{Error, Result};
+
+    #[link(wasm_import_module = "ntoseye_host")]
+    unsafe extern "C" {
+        /// Fetch `url`: the HTTP status, or 0 when no response came, with
+        /// the body's length stored at `body_len`. The embedder keeps the
+        /// body for the [`http_body`] that follows.
+        fn http_get(url: *const u8, url_len: usize, body_len: *mut u32) -> u32;
+        /// Copy the last [`http_get`]'s body, `len` bytes, to `dst`.
+        fn http_body(dst: *mut u8, len: usize);
+    }
+
+    pub fn get(url: &str) -> Result<Vec<u8>> {
+        let mut len = 0u32;
+        // SAFETY: `url` is valid for its length and `len` is writable; the
+        // embedder writes only the length.
+        let status = unsafe { http_get(url.as_ptr(), url.len(), &mut len) };
+        if !(200..300).contains(&status) {
+            return Err(Error::DebugInfo(if status == 0 {
+                format!("{url}: request failed")
+            } else {
+                format!("{url}: HTTP status {status}")
+            }));
+        }
+        let mut body = vec![0u8; len as usize];
+        // SAFETY: `body` is writable for the `len` bytes the embedder copies.
+        unsafe { http_body(body.as_mut_ptr(), body.len()) };
+        Ok(body)
+    }
+}
+
 fn unique_temp_path(path: &Path) -> PathBuf {
     static DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
     path.with_extension(format!(
         "tmp-{}-{}",
-        std::process::id(),
+        crate::base::process::process_id(),
         DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed)
     ))
 }

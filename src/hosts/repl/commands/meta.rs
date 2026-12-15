@@ -538,7 +538,7 @@ impl ReplState<'_> {
 /// "details"}]` (`details` may be null), grouped as `.hh` groups them and
 /// sorted by category, then canonical name.
 pub fn command_reference_json() -> String {
-    let mut specs: Vec<&CommandSpec> = COMMANDS.iter().collect();
+    let mut specs: Vec<&CommandSpec> = commands().collect();
     specs.sort_by_key(|spec| (spec.category, spec.names[0]));
     let entries: Vec<String> = specs
         .into_iter()

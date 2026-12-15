@@ -96,6 +96,13 @@ fn shell(
 /// Run `command` with the host shell, `input` on its standard input, and
 /// print what it writes.
 fn run_host_command(command: &str, input: Option<String>) {
+    // WASI starts no processes: the spawn below fails and says so.
+    #[cfg(target_os = "wasi")]
+    let mut shell = {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", "--", command]);
+        shell
+    };
     #[cfg(unix)]
     let mut shell = {
         let mut shell = Command::new("sh");

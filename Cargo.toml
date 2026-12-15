@@ -1,5 +1,5 @@
 [workspace]
-members = ["python", "macros"]
+members = ["python", "macros", "web"]
 
 [workspace.package]
 version = "0.54.0"
@@ -30,7 +30,6 @@ indicatif = "0.18.3"
 memmap2 = "0.9.9"
 owo-colors = "4.2.3"
 pelite = "0.10.0"
-reqwest = { version = "0.13.4", default-features = false, features = [ "blocking", "rustls", "charset", "http2" ] }
 tabled = { version = "0.21.0", default-features = false, features = [ "std", "ansi" ] }
 zerocopy = { version = "0.8.31", features = [ "derive" ] }
 rayon = "1.11.0"
@@ -46,9 +45,7 @@ memchr = "2.8"
 nucleo-matcher = "0.3.1"
 rustc-hash = "2.1"
 smallvec = "1.15"
-single-instance = "0.3.3"
 winnow = "1.0"
-linkme = "0.3"
 textwrap = "0.16"
 terminal_size = "0.4"
 aes = "0.8"
@@ -86,6 +83,16 @@ tokio-util = { version = "0.7", default-features = false, optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"], optional = true }
 tower-http = { version = "0.7", default-features = false, features = ["cors"], optional = true }
 anyhow = { version = "1", optional = true }
+
+# Hosts with sockets, threads and a command registry in the linker's
+# sections; a WASI build (`web/`) has none of them and uses `inventory`.
+[target.'cfg(not(target_os = "wasi"))'.dependencies]
+reqwest = { version = "0.13.4", default-features = false, features = [ "blocking", "rustls", "charset", "http2" ] }
+single-instance = "0.3.3"
+linkme = "0.3"
+
+[target.'cfg(target_os = "wasi")'.dependencies]
+inventory = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31.3", features = [ "process", "uio" ] }

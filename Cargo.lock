@@ -1583,6 +1583,7 @@ dependencies = [
  "iced-x86",
  "indexmap",
  "indicatif",
+ "inventory",
  "libc",
  "linkme",
  "lz4_flex",
@@ -1648,6 +1649,13 @@ dependencies = [
  "mimalloc",
  "ntoseye",
  "pyo3",
+]
+
+[[package]]
+name = "ntoseye-web"
+version = "0.54.0"
+dependencies = [
+ "ntoseye",
 ]
 
 [[package]]

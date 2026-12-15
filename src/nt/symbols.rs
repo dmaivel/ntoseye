@@ -1,5 +1,6 @@
 #[cfg(test)]
 use crate::base::error::Result;
+use crate::base::mapped::Mmap;
 use crate::{
     base::{
         env,
@@ -13,7 +14,6 @@ use crate::{
     },
 };
 use dashmap::DashMap;
-use memmap2::Mmap;
 use ntoseye_macros::record;
 use pdb2::TypeIndex;
 use rustc_hash::FxHashMap;
@@ -56,7 +56,13 @@ pub fn pdb_from_memory_enabled() -> bool {
     *ENABLED
 }
 
+#[cfg(not(target_os = "wasi"))]
 const DEFAULT_SYMBOL_SERVER: &str = "https://msdl.microsoft.com/download/symbols";
+/// A WASI embedder fetches for the module (see `download_url_to_path`); a
+/// browser cannot reach Microsoft's server across origins, so the default is
+/// a path on the page's own origin, which its server proxies there.
+#[cfg(target_os = "wasi")]
+const DEFAULT_SYMBOL_SERVER: &str = "/symbols";
 
 /// The symbol path a store starts with: the cache, then `--pdb-server` and
 /// `NTOSEYE_PDB_SERVERS` entries ahead of Microsoft's server, then the
@@ -688,6 +694,11 @@ fn user_home_dir() -> Option<PathBuf> {
         std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+    }
+    // The embedder's preopened directory, named by its environment.
+    #[cfg(target_os = "wasi")]
+    {
+        std::env::var_os("HOME").map(PathBuf::from)
     }
 }
 

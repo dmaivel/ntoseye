@@ -8,6 +8,7 @@ use super::{
     ModuleSymbolStatus, PdbIdentity, SymbolStore,
 };
 use crate::arch::Arch;
+use crate::base::mapped::Mmap;
 use crate::{
     base::{
         error::{Error, Result},
@@ -25,7 +26,6 @@ use crate::{
     },
 };
 use dashmap::mapref::entry::Entry;
-use memmap2::Mmap;
 use pdb2::{FallibleIterator, TypeData};
 use pelite::{
     PeFile, PeView, Wrap,

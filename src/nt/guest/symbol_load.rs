@@ -292,6 +292,26 @@ impl Guest {
         if !deferred.needs_fetch() {
             return report;
         }
+        // WASI starts no threads: the fetches run here, before the load
+        // returns, and their modules are loaded or failed when it does.
+        if cfg!(target_os = "wasi") {
+            let stale =
+                Self::complete_module_symbol_loads(symbols, deferred, dtb, &mut report, false);
+            for module in &stale {
+                symbols.forget_module_identity(module);
+                Self::apply_module_symbol_status(
+                    symbols,
+                    &mut report,
+                    dtb,
+                    module,
+                    ModuleSymbolStatus::Failed(
+                        "remembered PDB no longer matches the image; run .reload <module>"
+                            .to_string(),
+                    ),
+                );
+            }
+            return report;
+        }
         let names = deferred.module_names();
         let deferred_bases: Vec<_> = deferred
             .modules()

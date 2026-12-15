@@ -167,7 +167,7 @@ fn uri_safe(byte: u8) -> bool {
 }
 
 /// The path's bytes, as a URI path.
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 fn uri_path(path: &Path) -> &[u8] {
     path.as_os_str().as_encoded_bytes()
 }
@@ -215,6 +215,12 @@ fn hostname() -> String {
         }
         _ => String::new(),
     }
+}
+
+/// A WASI module has no machine name to give.
+#[cfg(target_os = "wasi")]
+fn hostname() -> String {
+    String::new()
 }
 
 #[cfg(windows)]

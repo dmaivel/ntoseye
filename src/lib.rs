@@ -6,8 +6,8 @@
 
 pub use backend::dbgsrv::DbgsrvTarget;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-compile_error!("This application only runs on Linux, macOS, and Windows hosts.");
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows, target_os = "wasi")))]
+compile_error!("This application only runs on Linux, macOS, Windows, and WASI hosts.");
 
 use crate::backend::dbgsrv::parse_endpoint;
 use crate::backend::kd::{self, KdMemorySource};
@@ -18,6 +18,10 @@ pub const DEFAULT_GDB_ADDR: &str = "127.0.0.1:1234";
 pub const DEFAULT_KD_SOCKET: &str = "/tmp/ntoseye-kd.sock";
 #[cfg(windows)]
 pub const DEFAULT_KD_SOCKET: &str = r"\\.\pipe\ntoseye-kd";
+/// WASI has no KD transport (see `backend::kd::transport`); the name only
+/// fills in the default.
+#[cfg(target_os = "wasi")]
+pub const DEFAULT_KD_SOCKET: &str = "ntoseye-kd";
 pub const DEFAULT_KDNET_ADDR: &str = "0.0.0.0:50000";
 
 /// A live debug transport. The one enum every host (CLI, MCP, Python SDK)

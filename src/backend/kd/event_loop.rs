@@ -231,6 +231,8 @@ pub fn kd_socket_connect_error(socket_path: &str, err: std::io::Error) -> Error 
     #[cfg(windows)]
     use windows_sys::Win32::Foundation::ERROR_PIPE_BUSY;
 
+    #[cfg(target_os = "wasi")]
+    let message = format!("cannot connect to KD serial socket '{socket_path}': {err}");
     #[cfg(unix)]
     let message = match err.kind() {
         ErrorKind::NotFound => format!(

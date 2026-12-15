@@ -71,7 +71,7 @@ impl KdBackend {
                     .into(),
             ));
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, target_os = "wasi"))]
         let stream = SerialStream::connect(socket_path)
             .map_err(|err| kd_socket_connect_error(socket_path, err))?;
         #[cfg(windows)]

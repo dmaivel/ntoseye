@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ntoseye (WASI)</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/css/xterm.css">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --panel: #171a21;
+      --line: #2a2f3a;
+      --text: #d7dae0;
+      --muted: #8b93a3;
+      --accent: #6ea8fe;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.4 system-ui, sans-serif;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      align-items: center;
+      padding: 10px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--line);
+    }
+    header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    header h1 span { color: var(--muted); font-weight: 400; }
+    button, label.button {
+      padding: 5px 11px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #20242d;
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled), label.button:hover { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: default; }
+    #commands { display: flex; gap: 6px; }
+    #commands button { font-family: ui-monospace, monospace; font-size: 13px; }
+    #status { margin-left: auto; color: var(--muted); }
+    #status.busy::before {
+      content: "";
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      margin-right: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: pulse 1s infinite alternate;
+    }
+    @keyframes pulse { to { opacity: 0.2; } }
+    main { position: relative; flex: 1; min-height: 0; padding: 8px 4px 4px 10px; }
+    #terminal { height: 100%; }
+    #drop {
+      position: absolute;
+      inset: 8px;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      border: 2px dashed var(--accent);
+      border-radius: 10px;
+      background: rgb(15 17 21 / 0.85);
+      font-size: 18px;
+      pointer-events: none;
+    }
+    main.dragging #drop { display: flex; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ntoseye <span>WASI</span></h1>
+    <label class="button">Open dump…<input id="file" type="file" accept=".dmp" hidden></label>
+    <div id="commands">
+      <button data-command="!analyze -v" disabled>!analyze -v</button>
+      <button data-command="k" disabled>k</button>
+      <button data-command="lm" disabled>lm</button>
+      <button data-command="vertarget" disabled>vertarget</button>
+    </div>
+    <div id="status">loading…</div>
+  </header>
+  <main>
+    <div id="terminal"></div>
+    <div id="drop">Drop a .dmp file to open it</div>
+  </main>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

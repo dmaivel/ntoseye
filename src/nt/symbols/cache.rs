@@ -4,6 +4,7 @@
 use super::download::{download_job, install_local_file};
 use super::ntoseye_home;
 use super::{DownloadJob, ImageFetch, SymbolSource, SymbolStore};
+use crate::base::mapped::Mmap;
 use crate::{
     base::{
         error::{Error, Result},
@@ -19,7 +20,6 @@ use crate::{
     },
 };
 use indicatif::ProgressBar;
-use memmap2::Mmap;
 use std::{
     collections::HashMap,
     fs::File,

@@ -321,10 +321,12 @@ impl VirtAddr {
         pd_index: usize,
         pt_index: usize,
     ) -> Self {
-        let mut addr = ((pml4_index << PML4E_SHIFT)
-            | (pdpt_index << PDPTE_SHIFT)
-            | (pd_index << PDE_SHIFT)
-            | (pt_index << PTE_SHIFT)) as u64;
+        // Shifted as u64: a 32-bit host's usize cannot hold a PML4 index
+        // shifted into place.
+        let mut addr = ((pml4_index as u64) << PML4E_SHIFT)
+            | ((pdpt_index as u64) << PDPTE_SHIFT)
+            | ((pd_index as u64) << PDE_SHIFT)
+            | ((pt_index as u64) << PTE_SHIFT);
 
         if pml4_index >= 256 {
             addr |= 0xffff_0000_0000_0000;

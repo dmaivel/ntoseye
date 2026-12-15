@@ -3,7 +3,7 @@ use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
-use memmap2::Mmap;
+use crate::base::mapped::Mmap;
 
 use crate::arch::{Arch, RegisterFile, RegisterMap, machine_name};
 use crate::backend::dbg_backend::{

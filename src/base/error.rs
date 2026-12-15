@@ -19,6 +19,7 @@ pub enum Error {
     #[error(transparent)]
     Pdb2(#[from] pdb2::Error),
 
+    #[cfg(not(target_os = "wasi"))]
     #[error(transparent)]
     Reqwest(#[from] reqwest::Error),
 

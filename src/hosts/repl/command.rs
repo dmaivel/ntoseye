@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+#[cfg(not(target_os = "wasi"))]
 use linkme::distributed_slice;
 
 use crate::base::error::Result;
@@ -11,8 +12,32 @@ use crate::hosts::repl::{CompletionStrategy, Flow, ReplState, error};
 use crate::hosts::ui;
 use crate::session::effects::{Effects, Refusal};
 
+#[cfg(not(target_os = "wasi"))]
 #[distributed_slice]
 pub static COMMANDS: [CommandSpec];
+
+/// A WASI build's registration of one [`CommandSpec`]: wasm has no linker
+/// sections for `linkme` to gather, so `#[command]` submits each spec to
+/// `inventory`, whose constructors the module runs before any export.
+#[cfg(target_os = "wasi")]
+pub struct RegisteredCommand(pub &'static CommandSpec);
+
+#[cfg(target_os = "wasi")]
+inventory::collect!(RegisteredCommand);
+
+/// Every `#[command]`'s spec, from whichever registry the target has.
+pub fn commands() -> impl Iterator<Item = &'static CommandSpec> {
+    #[cfg(not(target_os = "wasi"))]
+    {
+        COMMANDS.iter()
+    }
+    #[cfg(target_os = "wasi")]
+    {
+        inventory::iter::<RegisteredCommand>
+            .into_iter()
+            .map(|registered| registered.0)
+    }
+}
 
 /// One command: its names and help (the REPL's `help`, the docs' command
 /// reference), how its arguments complete, what it needs and changes
@@ -145,12 +170,12 @@ pub fn command_registry() -> &'static CommandRegistry {
     static REGISTRY: OnceLock<CommandRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| {
         assert!(
-            !COMMANDS.is_empty(),
+            commands().next().is_some(),
             "REPL command registry is empty; command modules may have been dropped"
         );
 
         let mut by_name = HashMap::new();
-        for spec in COMMANDS {
+        for spec in commands() {
             assert!(!spec.names.is_empty(), "REPL command spec has no names");
             for &name in spec.names {
                 let old = by_name.insert(name, spec);
@@ -624,7 +649,7 @@ mod tests {
     #[test]
     fn completion_covers_every_argument() {
         let mut uncovered = Vec::new();
-        for spec in COMMANDS {
+        for spec in commands() {
             let name = spec.names[0];
             let mut at = 0;
             let mut rest = None;

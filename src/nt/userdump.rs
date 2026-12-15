@@ -11,7 +11,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
-use memmap2::Mmap;
+use crate::base::mapped::Mmap;
 use ntoseye_macros::record;
 
 use crate::arch::Arch;
