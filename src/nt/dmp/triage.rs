@@ -224,13 +224,23 @@ pub fn parse_triage(mmap: &[u8]) -> Result<(DmpInfo, Vec<TriageBlock>)> {
     // Add the call stack as a memory region (with the same bounds check
     // that data blocks receive below).  call_stack_offset is an absolute
     // file offset.
+    //
+    // TopOfStack is the stack pointer the capture started at, the lowest
+    // address it holds: the call stack is [TopOfStack,
+    // TopOfStack + SizeOfCallStack). On Windows 10 and 11 triage dumps
+    // TopOfStack equals the context's rsp when the capture started there,
+    // and the frame pointers the stack holds point into that range, never
+    // below it.
     if size_of_call_stack > 0
         && call_stack_offset > 0
-        && top_of_stack > size_of_call_stack as u64
+        && top_of_stack != 0
+        && top_of_stack
+            .checked_add(size_of_call_stack as u64)
+            .is_some()
         && call_stack_offset + size_of_call_stack as u64 <= mmap.len() as u64
     {
         blocks.push(TriageBlock {
-            address: top_of_stack - size_of_call_stack as u64,
+            address: top_of_stack,
             offset: call_stack_offset,
             size: size_of_call_stack,
         });
@@ -754,6 +764,33 @@ pub fn make_triage_dump(blocks: &[TriageBlock], mem_regions: &[(u64, &[u8])]) ->
 mod tests {
     use super::*;
     use crate::base::bytes::{write_u16, write_u32, write_u64};
+
+    /// A triage dump's call stack starts at TopOfStack, the stack pointer
+    /// the capture began at, and runs SizeOfCallStack bytes up from it.
+    #[test]
+    fn call_stack_is_mapped_up_from_top_of_stack() {
+        const TOP: u64 = 0xffff_ca86_47cc_a678;
+        let mut dump = make_triage_dump(&[], &[]);
+        let call_stack = DUMP_HEADER64_SIZE + 0x1000;
+        write_u32(
+            &mut dump,
+            DUMP_HEADER64_SIZE + TRIAGE_CALL_STACK_OFFSET,
+            call_stack as u32,
+        );
+        write_u32(
+            &mut dump,
+            DUMP_HEADER64_SIZE + TRIAGE_SIZE_OF_CALL_STACK,
+            0x100,
+        );
+        write_u64(&mut dump, DUMP_HEADER64_SIZE + TRIAGE_TOP_OF_STACK, TOP);
+
+        let (_, blocks) = parse_triage(&dump).unwrap();
+        let spans: Vec<_> = blocks
+            .iter()
+            .map(|block| (block.address, block.offset, block.size))
+            .collect();
+        assert_eq!(spans, [(TOP, call_stack as u64, 0x100)]);
+    }
 
     /// The unloaded-driver list as a Windows 11 triage dump holds it: a
     /// count padded to 8 bytes, then that many entries.
