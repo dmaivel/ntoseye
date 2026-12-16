@@ -107,24 +107,77 @@ pub(super) fn task_progress_style() -> ProgressStyle {
 }
 
 pub(super) fn download_job(job: &DownloadJob, pb: ProgressBar) -> Result<()> {
-    if let Some(request) = &job.pdb {
-        return resolve_pdb_job(job, request, pb);
+    match acquire_local(job)? {
+        Acquisition::Done => Ok(()),
+        Acquisition::Download { urls, attempts } => download_from(job, &urls, attempts, &pb),
     }
-    if !job.needs_download() {
-        return Ok(());
-    }
+}
 
-    let mut last_err = None;
-    for url in &job.urls {
-        match download_url_to_path(url, &job.path, &job.filename, &pb) {
-            Ok(()) => {
-                pb.finish_and_clear();
-                return Ok(());
+/// What acquiring a job takes once its local sources are checked.
+enum Acquisition {
+    /// Nothing more: the file is in place.
+    Done,
+    /// A download from the first of `urls` that has the file; `attempts`
+    /// says why each local source did not, for a PDB job's error.
+    Download {
+        urls: Vec<String>,
+        attempts: Vec<String>,
+    },
+}
+
+/// The local half of acquiring `job`: whether its file is in place, or a
+/// local symbol directory has it, and if neither, the URLs to download it
+/// from, in order.
+fn acquire_local(job: &DownloadJob) -> Result<Acquisition> {
+    let Some(request) = &job.pdb else {
+        return Ok(if job.needs_download() {
+            Acquisition::Download {
+                urls: job.urls.clone(),
+                attempts: Vec::new(),
             }
+        } else {
+            Acquisition::Done
+        });
+    };
+    let mut attempts = Vec::new();
+    if resolve_local_sources(job, request, &mut attempts, &mut HashSet::new())? {
+        return Ok(Acquisition::Done);
+    }
+    let urls = request
+        .sources
+        .iter()
+        .filter_map(|source| match source {
+            SymbolSource::Http(root) => Some(pdb_url(root, request)),
+            SymbolSource::Cache | SymbolSource::LocalDirectory(_) => None,
+        })
+        .collect();
+    Ok(Acquisition::Download { urls, attempts })
+}
+
+/// The remote half of acquiring `job`: download it from the first of
+/// `urls` that has it (for a PDB, with the identity the image records).
+fn download_from(
+    job: &DownloadJob,
+    urls: &[String],
+    attempts: Vec<String>,
+    pb: &ProgressBar,
+) -> Result<()> {
+    let result = match &job.pdb {
+        Some(request) => download_pdb(job, request, urls, attempts, pb),
+        None => download_image(job, urls, pb),
+    };
+    pb.finish_and_clear();
+    result
+}
+
+fn download_image(job: &DownloadJob, urls: &[String], pb: &ProgressBar) -> Result<()> {
+    let mut last_err = None;
+    for url in urls {
+        match download_url_to_path(url, &job.path, &job.filename, pb) {
+            Ok(()) => return Ok(()),
             Err(error) => last_err = Some(error),
         }
     }
-    pb.finish_and_clear();
     Err(last_err
         .unwrap_or_else(|| Error::DebugInfo("no symbol server URL to download from".into())))
 }
@@ -438,44 +491,35 @@ fn resolve_local_sources(
     Ok(false)
 }
 
-fn resolve_pdb_job(job: &DownloadJob, request: &PdbRequest, pb: ProgressBar) -> Result<()> {
-    let mut attempts = Vec::new();
-    let mut seen_paths = HashSet::new();
-    if resolve_local_sources(job, request, &mut attempts, &mut seen_paths)? {
-        return Ok(());
-    }
-
-    for source in &request.sources {
-        match source {
-            SymbolSource::Cache | SymbolSource::LocalDirectory(_) => {}
-            SymbolSource::Http(root) => {
-                let url = pdb_url(root, request);
-                let tmp_path = unique_temp_path(&job.path);
-                match download_url_to_path(&url, &tmp_path, &job.filename, &pb) {
-                    Ok(()) => match validate_pdb_identity(&tmp_path, request.identity) {
-                        Ok(()) => {
-                            if let Some(parent) = job.path.parent() {
-                                std::fs::create_dir_all(parent)?;
-                            }
-                            std::fs::rename(&tmp_path, &job.path)?;
-                            pb.finish_and_clear();
-                            return Ok(());
-                        }
-                        Err(reason) => {
-                            let _ = std::fs::remove_file(&tmp_path);
-                            attempts.push(format!("{}: {}", url, reason));
-                        }
-                    },
-                    Err(err) => {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        attempts.push(format!("{}: {}", url, err));
+fn download_pdb(
+    job: &DownloadJob,
+    request: &PdbRequest,
+    urls: &[String],
+    mut attempts: Vec<String>,
+    pb: &ProgressBar,
+) -> Result<()> {
+    for url in urls {
+        let tmp_path = unique_temp_path(&job.path);
+        match download_url_to_path(url, &tmp_path, &job.filename, pb) {
+            Ok(()) => match validate_pdb_identity(&tmp_path, request.identity) {
+                Ok(()) => {
+                    if let Some(parent) = job.path.parent() {
+                        std::fs::create_dir_all(parent)?;
                     }
+                    std::fs::rename(&tmp_path, &job.path)?;
+                    return Ok(());
                 }
+                Err(reason) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    attempts.push(format!("{}: {}", url, reason));
+                }
+            },
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                attempts.push(format!("{}: {}", url, err));
             }
         }
     }
-
-    pb.finish_and_clear();
     Err(Error::DebugInfo(format!(
         "no matching PDB found; attempted {}",
         attempts.join("; ")
@@ -493,22 +537,6 @@ fn pdb_url(root: &str, request: &PdbRequest) -> String {
     )
 }
 
-/// The URL `job` will ask a server for first, if it will ask one: for a
-/// fetcher to start early.
-fn first_url(job: &DownloadJob) -> Option<String> {
-    match &job.pdb {
-        Some(_) if job.cached_pdb_matches() => None,
-        Some(request) => request.sources.iter().find_map(|source| match source {
-            SymbolSource::Http(root) => Some(pdb_url(root, request)),
-            SymbolSource::Cache | SymbolSource::LocalDirectory(_) => None,
-        }),
-        None => job
-            .needs_download()
-            .then(|| job.urls.first().cloned())
-            .flatten(),
-    }
-}
-
 /// `quiet` hides the progress bars: a background fetch must not draw over
 /// the prompt of the thread that spawned it.
 pub fn download_jobs_parallel(jobs: Vec<DownloadJob>, quiet: bool) -> Vec<Result<PathBuf>> {
@@ -518,19 +546,38 @@ pub fn download_jobs_parallel(jobs: Vec<DownloadJob>, quiet: bool) -> Vec<Result
         MultiProgress::new()
     });
 
-    let fetcher = FETCHER.get();
-    if let Some(fetcher) = fetcher {
-        fetcher.prefetch(&jobs.iter().filter_map(first_url).collect::<Vec<_>>());
-    }
-    let results = jobs
+    // Every job's local sources first: a fetcher then hears the URL each
+    // remaining job asks for first before any is asked for, to start them
+    // all at once.
+    let plans: Vec<_> = jobs
         .into_par_iter()
         .map(|job| {
-            let mp = Arc::clone(&mp);
-            let bar = (!quiet)
-                .then(|| output::native_progress_bar(0, "downloading symbols"))
-                .flatten()
-                .unwrap_or_else(|| mp.add(ProgressBar::new(0)));
-            download_job(&job, bar).map(|_| job.path)
+            let plan = acquire_local(&job);
+            (job, plan)
+        })
+        .collect();
+    let fetcher = FETCHER.get();
+    if let Some(fetcher) = fetcher {
+        let first: Vec<String> = plans
+            .iter()
+            .filter_map(|(_, plan)| match plan {
+                Ok(Acquisition::Download { urls, .. }) => urls.first().cloned(),
+                Ok(Acquisition::Done) | Err(_) => None,
+            })
+            .collect();
+        fetcher.prefetch(&first);
+    }
+    let results = plans
+        .into_par_iter()
+        .map(|(job, plan)| -> Result<PathBuf> {
+            if let Acquisition::Download { urls, attempts } = plan? {
+                let bar = (!quiet)
+                    .then(|| output::native_progress_bar(0, "downloading symbols"))
+                    .flatten()
+                    .unwrap_or_else(|| mp.add(ProgressBar::new(0)));
+                download_from(&job, &urls, attempts, &bar)?;
+            }
+            Ok(job.path)
         })
         .collect::<Vec<_>>();
     if let Some(fetcher) = fetcher {
