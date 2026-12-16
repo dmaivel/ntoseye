@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ntoseye</title>
   <link rel="stylesheet" href="vendor/xterm/xterm.css">
+  <!-- main.js imports these: fetched with it rather than after it. -->
+  <link rel="modulepreload" href="vendor/xterm/xterm.js">
+  <link rel="modulepreload" href="vendor/addon-fit/addon-fit.js">
   <script>
     // The toggle's last pick, else the system's theme: set before the first
     // paint (main.js follows the system's while there is no pick).
@@ -49,9 +52,10 @@
      * links and the theme toggle on the right, wrapping as one. */
     header { display: flex; flex-wrap: wrap; align-items: center; column-gap: 3ch; row-gap: 0.6em; }
     header strong { color: var(--strong); }
-    /* Filled in once the module is ready; the width it keeps meanwhile stops
+    /* Fades in once the module is ready; the width it keeps meanwhile stops
      * the row from moving then. */
-    #version { display: inline-block; min-width: 7ch; margin-left: 1ch; }
+    #version { display: inline-block; min-width: 7ch; margin-left: 1ch; transition: opacity 150ms; }
+    #version:empty { opacity: 0; }
     .divider { width: 1px; height: 1em; background: var(--faint); }
     .muted { color: var(--muted); }
     .end { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.6em 3ch; margin-left: auto; white-space: nowrap; }
