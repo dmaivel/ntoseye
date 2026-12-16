@@ -111,14 +111,18 @@ it would assume 79 columns. The module (`src/progress.rs`) draws each bar
 ntoseye shows to a terminal whose width the page reports instead.
 
 **The prompt.** The module is a reactor. It exports `ntoseye_open`,
-`ntoseye_exec` (one line) and `ntoseye_prompt`, and does not read stdin.
-Before any of them, the page runs the constructors once: with `_initialize`,
-which rustc 1.100 and later link in from wasi-libc, or with `ntoseye_init`
-when the module has no `_initialize` (older rustc). The
-page edits the line itself (history, cursor keys, Ctrl+A/E/U/K/L) and sends
-the line when you press Enter. Command output goes to stdout. The shim
-reports stdout as a character device, so ntoseye colors its output as it
-would in a terminal.
+`ntoseye_exec` (one line), `ntoseye_prompt` and `ntoseye_complete`, and
+does not read stdin. Before any of them, the page runs the constructors
+once: with `_initialize`, which rustc 1.100 and later link in from
+wasi-libc, or with `ntoseye_init` when the module has no `_initialize`
+(older rustc). The page edits the line itself (history, cursor keys,
+Ctrl+A/E/U/K/L) and sends the line when you press Enter. Tab completes the
+word before the cursor with ntoseye's own completer, as at the native
+prompt: one completion is taken, and several open a list under the cursor
+that follows typing. Up, Down, Tab and Shift+Tab move in it, Enter takes
+the selected completion and Escape closes it. Command output goes to
+stdout. The shim reports stdout as a character device, so ntoseye colors
+its output as it would in a terminal.
 
 **Threads.** WASI has no threads, so everything runs to completion on the
 worker's thread. Symbols that a native session would fetch in the

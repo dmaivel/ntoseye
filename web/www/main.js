@@ -120,6 +120,7 @@ function showPrompt(text) {
   prompt = text;
   line = "";
   cursor = 0;
+  closePopup();
   setBusy(false);
   redraw();
 }
@@ -134,6 +135,7 @@ function run(command) {
 
 function submit() {
   const command = line;
+  closePopup();
   term.write("\r\n");
   if (command.trim() && history[history.length - 1] !== command) history.push(command);
   historyIndex = history.length;
@@ -157,10 +159,130 @@ function recall(index) {
   redraw();
 }
 
+// Tab completion (worker.js, complete): the word before the cursor, as the
+// native prompt completes it. One completion is taken; several open a list
+// under the cursor, which follows typing until the word ends. The list holds
+// every completion: the completer already stops a symbol search at 1024.
+const popupElement = document.getElementById("completions");
+let popup = null; // { items, selected }
+let completionRequest = null; // { id, line, cursor, refill }
+let completionId = 0;
+
+function requestCompletions(refill) {
+  completionRequest = { id: ++completionId, line, cursor, refill };
+  worker.postMessage({ type: "complete", id: completionId, line, cursor });
+}
+
+function showCompletions({ id, items }) {
+  const request = completionRequest;
+  if (request?.id !== id) return;
+  completionRequest = null;
+  // The line changed since: a newer request follows, or none is wanted.
+  if (busy || request.line !== line || request.cursor !== cursor) return;
+  if (!request.refill && items.length === 1) {
+    apply(items[0]);
+    return;
+  }
+  const first = items[0];
+  const word = first ? line.slice(first.start, Math.min(first.end, line.length)) : "";
+  // As typing refills the list, it closes once nothing matches, the one
+  // match is what was typed, or no word (or a number) is being typed.
+  const finished = items.length === 1 && first.value === word;
+  if (!items.length || (request.refill && (finished || !word || /^\d/.test(word)))) {
+    closePopup();
+    return;
+  }
+  showPopup(items, popup?.items[popup.selected]?.value);
+}
+
+function apply(item) {
+  const end = Math.min(item.end, line.length);
+  const start = Math.min(item.start, end);
+  line = line.slice(0, start) + item.value + line.slice(end);
+  cursor = start + item.value.length;
+  if (item.append) {
+    line = `${line.slice(0, cursor)} ${line.slice(cursor)}`;
+    cursor += 1;
+  }
+  closePopup();
+  redraw();
+}
+
+function closePopup() {
+  popup = null;
+  popupElement.hidden = true;
+}
+
+function showPopup(items, keep) {
+  const rows = items.map((item) => {
+    const row = document.createElement("div");
+    const value = document.createElement("span");
+    value.textContent = item.value;
+    const description = document.createElement("span");
+    description.className = "muted";
+    description.textContent = item.description;
+    row.append(value, description);
+    row.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      apply(item);
+    });
+    return row;
+  });
+  popupElement.replaceChildren(...rows);
+  popupElement.hidden = false;
+  popup = { items, selected: 0 };
+  select(Math.max(0, items.findIndex((item) => item.value === keep)));
+  // Placed once xterm has drawn the line, where its cursor then is.
+  term.write("", placePopup);
+}
+
+function select(index) {
+  popupElement.children[popup.selected].classList.remove("selected");
+  popup.selected = index;
+  const row = popupElement.children[index];
+  row.classList.add("selected");
+  row.scrollIntoView({ block: "nearest" });
+}
+
+// Under the start of the word being completed, or above the line when the
+// list does not fit below it.
+function placePopup() {
+  if (!popup) return;
+  const main = popupElement.offsetParent;
+  const origin = main.getBoundingClientRect();
+  const screen = term.element.querySelector(".xterm-screen").getBoundingClientRect();
+  const cellWidth = screen.width / term.cols;
+  const cellHeight = screen.height / term.rows;
+  const { cursorX, cursorY } = term.buffer.active;
+  const column = Math.max(0, cursorX - (cursor - popup.items[0].start));
+  const left = screen.left - origin.left - main.clientLeft + column * cellWidth;
+  const top = screen.top - origin.top - main.clientTop + (cursorY + 1) * cellHeight;
+  const fitsBelow = top + popupElement.offsetHeight <= main.clientHeight;
+  popupElement.style.left = `${Math.max(0, Math.min(left, main.clientWidth - popupElement.offsetWidth))}px`;
+  popupElement.style.top = `${fitsBelow ? top : top - cellHeight - popupElement.offsetHeight}px`;
+}
+
+// The list's keys, while it is open: moving, taking and closing.
+function popupKey(data) {
+  const step = { "\x1b[A": -1, "\x1b[B": 1, "\t": 1, "\x1b[Z": -1 }[data];
+  if (step) {
+    const count = popup.items.length;
+    select((popup.selected + step + count) % count);
+  } else if (data === "\r") {
+    apply(popup.items[popup.selected]);
+  } else if (data === "\x1b") {
+    closePopup();
+  } else {
+    return false;
+  }
+  return true;
+}
+
 // Keys as xterm reports them: escape sequences for the editing keys,
 // anything else typed or pasted as text.
 const keys = {
   "\r": submit,
+  "\t": () => requestCompletions(false),
   "\x7f": () => {
     if (cursor === 0) return;
     line = line.slice(0, cursor - 1) + line.slice(cursor);
@@ -203,17 +325,20 @@ term.onData((data) => {
     return;
   }
   if (!prompt) return;
+  if (popup && popupKey(data)) return;
+  const refill = popup !== null;
   const key = keys[data];
   if (key) {
     key();
-    return;
+  } else if (!data.startsWith("\x1b")) {
+    // Text, typed or pasted: a pasted line break runs what precedes it,
+    // and the rest of the paste is dropped while that command runs.
+    const [first, ...rest] = data.replace(/\r\n?/g, "\n").split("\n");
+    insert(first.replace(/[\x00-\x1f\x7f]/g, ""));
+    if (rest.length) submit();
   }
-  if (data.startsWith("\x1b")) return;
-  // Text, typed or pasted: a pasted line break runs what precedes it, and
-  // the rest of the paste is dropped while that command runs.
-  const [first, ...rest] = data.replace(/\r\n?/g, "\n").split("\n");
-  insert(first.replace(/[\x00-\x1f\x7f]/g, ""));
-  if (rest.length) submit();
+  // An open list follows the word at the cursor as it is edited.
+  if (refill && popup && !busy) requestCompletions(true);
 });
 
 worker.onmessage = ({ data }) => {
@@ -231,6 +356,9 @@ worker.onmessage = ({ data }) => {
     case "closed":
       prompt = "";
       setBusy(false);
+      break;
+    case "completions":
+      showCompletions(data);
       break;
     case "fetch":
       fetchFor(data);

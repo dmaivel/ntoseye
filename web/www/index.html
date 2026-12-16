@@ -113,6 +113,26 @@
       pointer-events: none;
     }
     main.dragging #drop { display: flex; }
+    #completions {
+      position: absolute;
+      z-index: 1;
+      min-width: 24ch;
+      max-width: min(80ch, 100%);
+      max-height: 12em;
+      overflow-y: auto;
+      border: 1px solid var(--rule);
+      background: var(--bg);
+      font: 14px/1.2 var(--mono);
+    }
+    #completions div {
+      display: flex;
+      justify-content: space-between;
+      gap: 2ch;
+      padding: 0 1ch;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    #completions div.selected { background: var(--rule); color: var(--strong); }
   </style>
 </head>
 <body>
@@ -141,6 +161,7 @@
   <main>
     <div id="terminal"></div>
     <div id="drop">drop a .dmp file to open it</div>
+    <div id="completions" hidden></div>
   </main>
   <script type="module" src="main.js"></script>
 </body>

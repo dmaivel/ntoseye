@@ -5,8 +5,10 @@
 // Messages in:  {type: "open", name, bytes}  put a dump in /work/dumps, open it
 //               {type: "exec", line}         run one prompt line
 //               {type: "resize", cols}       the terminal's width
+//               {type: "complete", id, line, cursor}  Tab at `cursor` of `line`
 // Messages out: {type: "ready", interrupt} | {type: "out", data} | {type: "prompt", text}
 //               {type: "closed"} | {type: "fatal", message}
+//               {type: "completions", id, items: [{start, end, append, value, description}]}
 //               {type: "fetch", handle, url, control, finished}
 //               {type: "body", handle, body} | {type: "release", handle}
 //                 the symbol downloads the page makes for the module
@@ -158,15 +160,39 @@ function withString(fn, text) {
   }
 }
 
-function prompt() {
+// The text an export returns: it stores the length at a pointer it is given.
+function reply(fn) {
   const lenPtr = u32(instance.exports.ntoseye_alloc(4));
   try {
-    const ptr = u32(instance.exports.ntoseye_prompt(lenPtr));
+    const ptr = u32(fn(lenPtr));
     const len = view().getUint32(lenPtr, true);
     return decoder.decode(memory().slice(ptr, ptr + len));
   } finally {
     instance.exports.ntoseye_free(lenPtr, 4);
   }
+}
+
+function prompt() {
+  return reply((lenPtr) => instance.exports.ntoseye_prompt(lenPtr));
+}
+
+// The completions for the word that ends at `cursor` (a string index) of
+// `line`: the module counts in UTF-8 bytes, the page in string indices.
+function completions(line, cursor) {
+  const bytes = encoder.encode(line);
+  const at = encoder.encode(line.slice(0, cursor)).length;
+  const rows = withString(
+    (ptr, len) => reply((lenPtr) => instance.exports.ntoseye_complete(ptr, len, at, lenPtr)),
+    line,
+  );
+  const index = (offset) => decoder.decode(bytes.subarray(0, offset)).length;
+  return rows
+    .split("\n")
+    .filter(Boolean)
+    .map((row) => {
+      const [start, end, append, value, description] = row.split("\t");
+      return { start: index(+start), end: index(+end), append: append === "1", value, description };
+    });
 }
 
 // A trap (a panic aborts) leaves the module's state undefined: report it
@@ -204,6 +230,9 @@ const handlers = {
       const status = withString(instance.exports.ntoseye_exec, line);
       postMessage(status === 0 ? { type: "prompt", text: prompt() } : { type: "closed" });
     });
+  },
+  complete({ id, line, cursor }) {
+    guarded(() => postMessage({ type: "completions", id, items: completions(line, cursor) }));
   },
 };
 

@@ -9,8 +9,12 @@ use ntoseye::TargetSpec;
 use ntoseye::base::diagnostics::{print_error, print_notice};
 use ntoseye::base::error::Result;
 use ntoseye::base::output::{drop_leading_blank_lines, log_input_line, separate_prompt, write_fmt};
-use ntoseye::hosts::repl::{DispatchContext, Flow, ReplState, ReplStore, open_session};
+use ntoseye::hosts::repl::{
+    DispatchContext, Flow, MyCompleter, ReplState, ReplStore, Suggestion, TargetLoan, open_session,
+};
 use ntoseye::session::Session;
+
+use crate::progress;
 
 /// A session and the REPL state its lines run in, between lines.
 pub struct LineRepl {
@@ -29,9 +33,31 @@ impl LineRepl {
             print_notice(&notice);
         }
         let store = ReplStore::new(&session, DispatchContext::Interactive);
-        Ok(Self {
+        let mut repl = Self {
             session,
             store: Some(store),
+        };
+        // As the native prompt does before its first line: the symbol and
+        // type indexes, so the first Tab does not wait on them, and the
+        // registers and variables, which commands then keep current.
+        repl.with_state(|state| {
+            state.caches.refresh_loaded_symbols(&state.ctx.target);
+            state.caches.refresh_expression_context(&state.ctx.target);
+        });
+        Ok(repl)
+    }
+
+    /// The completions for the word that ends at byte `pos` of `line`, as
+    /// Tab at the native prompt offers them. A rebuild of the indexes
+    /// (PDBs loaded since) shows no bar: the page's cursor is in the line.
+    pub fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion> {
+        self.with_state(|state| {
+            let mut completer = MyCompleter {
+                caches: state.caches.clone(),
+                target: TargetLoan::default(),
+            };
+            let loan = completer.target.clone();
+            progress::quietly(|| loan.lend(&state.ctx.target, || completer.complete(line, pos)))
         })
     }
 

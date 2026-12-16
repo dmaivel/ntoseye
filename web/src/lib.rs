@@ -18,12 +18,14 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use ntoseye::TargetSpec;
+use ntoseye::hosts::repl::Suggestion;
 use repl::LineRepl;
 
 thread_local! {
     static REPL: RefCell<Option<LineRepl>> = const { RefCell::new(None) };
-    /// The last [`ntoseye_prompt`]'s text, kept alive for the page to read.
-    static PROMPT: RefCell<String> = const { RefCell::new(String::new()) };
+    /// The text the last [`ntoseye_prompt`] or [`ntoseye_complete`]
+    /// returned, kept alive for the page to read.
+    static REPLY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 unsafe extern "C" {
@@ -119,7 +121,8 @@ pub unsafe extern "C" fn ntoseye_exec(line: *const u8, len: usize) -> i32 {
 }
 
 /// The prompt to show before the next line, UTF-8, its length stored at
-/// `len`; valid until the next call. Empty when no session is open.
+/// `len`; valid until the next call that returns text. Empty when no
+/// session is open.
 ///
 /// # Safety
 ///
@@ -127,8 +130,61 @@ pub unsafe extern "C" fn ntoseye_exec(line: *const u8, len: usize) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ntoseye_prompt(len: *mut usize) -> *const u8 {
     let prompt = REPL.with_borrow_mut(|repl| repl.as_mut().map(LineRepl::prompt));
-    PROMPT.with_borrow_mut(|kept| {
-        *kept = prompt.unwrap_or_default();
+    // SAFETY: as the caller promises.
+    unsafe { reply(prompt.unwrap_or_default(), len) }
+}
+
+/// The completions for the word that ends at byte `cursor` of `line`, one
+/// per line as `start\tend\tappend\tvalue\tdescription`: the byte range of
+/// `line` the value replaces, and `1` in `append` when a space follows it.
+/// UTF-8, its length stored at `out_len`; valid until the next call that
+/// returns text. Empty when no session is open or `cursor` is not on a
+/// character boundary of `line`.
+///
+/// # Safety
+///
+/// `line` is valid for `len` bytes of UTF-8, and `out_len` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ntoseye_complete(
+    line: *const u8,
+    len: usize,
+    cursor: usize,
+    out_len: *mut usize,
+) -> *const u8 {
+    // SAFETY: as the caller promises.
+    let line = unsafe { text(line, len) };
+    let suggestions = REPL.with_borrow_mut(|repl| match repl.as_mut() {
+        Some(open) if line.is_char_boundary(cursor) => open.complete(&line, cursor),
+        _ => Vec::new(),
+    });
+    let rows: String = suggestions.iter().map(completion_row).collect();
+    // SAFETY: as the caller promises.
+    unsafe { reply(rows, out_len) }
+}
+
+/// One row of [`ntoseye_complete`]'s list, its fields free of the tabs and
+/// line breaks that separate them.
+fn completion_row(suggestion: &Suggestion) -> String {
+    let field = |text: &str| text.replace(['\t', '\n', '\r'], " ");
+    format!(
+        "{}\t{}\t{}\t{}\t{}\n",
+        suggestion.span.start,
+        suggestion.span.end,
+        u8::from(suggestion.append_whitespace),
+        field(&suggestion.value),
+        field(suggestion.description.as_deref().unwrap_or_default()),
+    )
+}
+
+/// Keep `text` for the page and hand it its address, its length stored at
+/// `len`.
+///
+/// # Safety
+///
+/// `len` is writable.
+unsafe fn reply(text: String, len: *mut usize) -> *const u8 {
+    REPLY.with_borrow_mut(|kept| {
+        *kept = text;
         // SAFETY: as the caller promises.
         unsafe { *len = kept.len() };
         kept.as_ptr()

@@ -6,6 +6,7 @@
 //! width the page reports, but for downloads, which the fetcher draws
 //! itself (see [`crate::fetch`]).
 
+use std::cell::Cell;
 use std::io::{self, Write};
 
 use indicatif::{ProgressDrawTarget, ProgressStyle, TermLike, WeakProgressBar};
@@ -22,6 +23,20 @@ unsafe extern "C" {
 /// How often a bar may redraw, per second.
 const REFRESH_HZ: u8 = 10;
 
+thread_local! {
+    /// Set while a completion runs: the page's cursor sits in the line being
+    /// edited, which a bar would draw over.
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `f` with ntoseye's bars left hidden.
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T {
+    QUIET.set(true);
+    let result = f();
+    QUIET.set(false);
+    result
+}
+
 /// Draw every bar ntoseye shows on the page's terminal.
 pub fn install() {
     output::set_progress_hook(follow);
@@ -33,7 +48,7 @@ pub fn page_target() -> ProgressDrawTarget {
 }
 
 fn follow(bar: WeakProgressBar, label: &'static str) {
-    if label == fetch::DOWNLOAD_LABEL {
+    if label == fetch::DOWNLOAD_LABEL || QUIET.get() {
         return;
     }
     let Some(bar) = bar.upgrade() else {
