@@ -135,8 +135,9 @@ runs its work on that same thread; downloads still overlap, on the page.
 - **Commands cannot be interrupted.** Ctrl+C clears the line being edited;
   it cannot stop a command that is already running.
 - **Memory is limited.** wasm32 can address 4 GiB at most, and the dump is
-  held in memory. Triage and small kernel dumps fit; full memory dumps
-  generally do not.
+  held in memory beside the symbols, so the page refuses a dump larger than
+  3 GiB. Triage and small kernel dumps fit; full memory dumps generally do
+  not.
 - **wasm32 is 32-bit.** The dump readers reject a file offset the module
   cannot address, but the code that reads kernel structures from guest
   memory assumes a 64-bit `usize` in places, so a corrupt structure may be

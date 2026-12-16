@@ -306,8 +306,18 @@ function deliver({ handle, body }) {
   Atomics.notify(state, 2);
 }
 
+// The module reads the whole dump into its memory, which wasm32 caps at
+// 4 GiB, and the symbols, indexes and ntoseye itself need room beside it.
+const MAX_DUMP_BYTES = 3 * 2 ** 30;
+
 async function open(file) {
   if (busy) return;
+  if (file.size > MAX_DUMP_BYTES) {
+    const gib = (file.size / 2 ** 30).toFixed(1);
+    term.write(`\r\n\x1b[31m${file.name} is ${gib} GiB; the browser build opens dumps up to 3 GiB.\x1b[0m\r\n`);
+    if (prompt) redraw();
+    return;
+  }
   setBusy(true);
   prompt = "";
   term.write(`\r\n\x1b[2mopening ${file.name} (${(file.size / 1048576).toFixed(1)} MiB); `);
