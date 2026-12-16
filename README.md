@@ -3,9 +3,9 @@
 <img align="right" width="32%" src="media/ntoseye.svg" alt="logo">
 
 [![license](https://img.shields.io/badge/license-MIT-blue?style=flat-square&labelColor=1c1c1c)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/dmaivel/ntoseye/ci.yml?branch=master&event=push&style=flat-square&labelColor=1c1c1c&logo=githubactions&logoColor=white&label=CI)](https://github.com/dmaivel/ntoseye/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/dmaivel/ntoseye?style=flat-square&labelColor=1c1c1c&logo=github&logoColor=white)](https://github.com/dmaivel/ntoseye/releases/latest)
-[![crates.io](https://img.shields.io/crates/v/ntoseye?style=flat-square&labelColor=1c1c1c&logo=rust&logoColor=white)](https://crates.io/crates/ntoseye)
-[![docs.rs](https://img.shields.io/docsrs/ntoseye?style=flat-square&labelColor=1c1c1c&logo=docsdotrs&logoColor=white)](https://docs.rs/ntoseye)
+[![try](https://img.shields.io/badge/try-web.ntoseye.com-654FF0?style=flat-square&labelColor=1c1c1c&logo=webassembly&logoColor=white)](https://web.ntoseye.com)
 
 A WinDbg-like Windows debugger for Linux, macOS, and Windows, with support for kernel-mode and user-mode debugging of virtual and physical machines, and offline crash-dump analysis.
 
