@@ -132,8 +132,10 @@ runs its work on that same thread; downloads still overlap, on the page.
   module's image. For a typical kernel triage dump that is a couple of
   hundred images, which takes a minute or two from Microsoft's server even
   six at a time. `serve.py` caches them, so the next open is quick.
-- **Commands cannot be interrupted.** Ctrl+C clears the line being edited;
-  it cannot stop a command that is already running.
+- **Ctrl+C needs shared memory.** While a command runs, Ctrl+C raises a
+  flag the page shares with the worker, and ntoseye stops wherever it
+  already checks for an interrupt. Served without cross-origin isolation,
+  the page has no such memory and Ctrl+C only clears the line being edited.
 - **Memory is limited.** wasm32 can address 4 GiB at most, and the dump is
   held in memory beside the symbols, so the page refuses a dump larger than
   3 GiB. Triage and small kernel dumps fit; full memory dumps generally do

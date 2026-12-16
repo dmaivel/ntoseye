@@ -95,6 +95,8 @@ const history = [];
 let historyIndex = 0;
 // While the worker runs a line (or opens a dump), typing is not echoed.
 let busy = true;
+// The worker's Ctrl+C flag (worker.js), when the page has shared memory.
+let interrupt = null;
 
 // Everything that starts work (opening a dump, the shortcuts) is greyed
 // out while the module loads, opens a dump or runs a line.
@@ -192,7 +194,15 @@ const keys = {
 };
 
 term.onData((data) => {
-  if (busy || !prompt) return;
+  if (busy) {
+    // Ctrl+C stops the line that runs.
+    if (data === "\x03" && interrupt) {
+      Atomics.store(interrupt, 0, 1);
+      term.write("^C");
+    }
+    return;
+  }
+  if (!prompt) return;
   const key = keys[data];
   if (key) {
     key();
@@ -209,6 +219,7 @@ term.onData((data) => {
 worker.onmessage = ({ data }) => {
   switch (data.type) {
     case "ready":
+      interrupt = data.interrupt;
       setBusy(false);
       break;
     case "out":
@@ -250,6 +261,7 @@ function stop(message) {
   term.writeln(`\r\n\x1b[31m${message}\x1b[0m`);
   term.writeln("The module stopped; reload the page to start again.");
   setBusy(true);
+  interrupt = null;
 }
 
 // The downloads the worker asked for (web/www/worker.js, http_start), by

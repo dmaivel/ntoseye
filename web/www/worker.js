@@ -5,7 +5,7 @@
 // Messages in:  {type: "open", name, bytes}  put a dump in /work/dumps, open it
 //               {type: "exec", line}         run one prompt line
 //               {type: "resize", cols}       the terminal's width
-// Messages out: {type: "ready"} | {type: "out", data} | {type: "prompt", text}
+// Messages out: {type: "ready", interrupt} | {type: "out", data} | {type: "prompt", text}
 //               {type: "closed"} | {type: "fatal", message}
 //               {type: "fetch", handle, url, control, finished}
 //               {type: "body", handle, body} | {type: "release", handle}
@@ -59,6 +59,9 @@ const requests = new Map();
 let nextHandle = 1;
 // Bumped by the page each time a request finishes, for http_wait.
 const finished = self.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
+// Raised by the page's Ctrl+C while a command runs; taken by
+// interrupt_requested (web/src/interrupt.rs), cleared before each line.
+const interrupt = self.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
 // wasm32 passes pointers and lengths as i32, which JS reads as signed: one
 // at or past 2 GiB would come out negative.
@@ -70,6 +73,7 @@ const u32 = (value) => value >>> 0;
 const host = {
   // The terminal's width, for progress bars (web/src/progress.rs).
   term_columns: () => columns,
+  interrupt_requested: () => (interrupt ? Atomics.exchange(interrupt, 0, 0) : 0),
   http_start(urlPtr, urlLen) {
     const start = u32(urlPtr);
     const url = decoder.decode(memory().subarray(start, start + u32(urlLen)));
@@ -189,12 +193,14 @@ const handlers = {
     guarded(() => {
       // The transferred buffer itself, not a copy: a dump can be large.
       dumps.contents.set(name, new File(bytes, { readonly: true }));
+      if (interrupt) Atomics.store(interrupt, 0, 0);
       const status = withString(instance.exports.ntoseye_open, `/work/dumps/${name}`);
       postMessage(status === 0 ? { type: "prompt", text: prompt() } : { type: "closed" });
     });
   },
   exec({ line }) {
     guarded(() => {
+      if (interrupt) Atomics.store(interrupt, 0, 0);
       const status = withString(instance.exports.ntoseye_exec, line);
       postMessage(status === 0 ? { type: "prompt", text: prompt() } : { type: "closed" });
     });
@@ -213,7 +219,7 @@ try {
   // rustc 1.100 and later link in, or, before that, `ntoseye_init`.
   wasi.initialize(instance);
   if (!instance.exports._initialize) instance.exports.ntoseye_init();
-  postMessage({ type: "ready" });
+  postMessage({ type: "ready", interrupt });
 } catch (error) {
   postMessage({ type: "fatal", message: `could not load ntoseye_web.wasm: ${error}` });
 }

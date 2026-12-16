@@ -10,6 +10,7 @@
 #![cfg(target_os = "wasi")]
 
 mod fetch;
+mod interrupt;
 mod progress;
 mod repl;
 
@@ -77,6 +78,7 @@ pub unsafe extern "C" fn ntoseye_open(path: *const u8, len: usize) -> i32 {
     // SAFETY: as the caller promises.
     let path = unsafe { text(path, len) };
     fetch::install();
+    interrupt::install();
     progress::install();
     REPL.with_borrow_mut(|repl| {
         *repl = None;
