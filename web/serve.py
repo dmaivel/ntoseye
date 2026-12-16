@@ -53,6 +53,9 @@ CHUNK = 1 << 16
 # The browser may keep it, which also spares the next page load the fetch.
 IMMUTABLE = "public, max-age=31536000, immutable"
 REDIRECTS = {301, 302, 303, 307, 308}
+# Anyone can ask for made-up symbol paths, and each one the upstream does
+# not have is remembered: the set starts over once it holds this many.
+MISSING_LIMIT = 10_000
 
 
 class KeepRedirect(urllib.request.HTTPRedirectHandler):
@@ -70,6 +73,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     # The page's worker compiles the module as it streams in, which a
     # browser does only for this type.
     extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm"}
+    # Seconds a connection may stall, sending its request or taking the
+    # response, before its thread drops it.
+    timeout = 60
 
     def __init__(self, *args, config: argparse.Namespace, **kwargs):
         self.config = config
@@ -105,6 +111,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path.split("?", 1)[0] == "/ntoseye_web.wasm":
             return str(self.config.wasm)
         return super().translate_path(path)
+
+    def list_directory(self, path):
+        # Serve files only: a directory without an index.html is not found,
+        # rather than listed.
+        self.send_error(404, "File not found")
 
     def send_file(self, path: Path, content_type: str) -> None:
         with open(path, "rb") as handle:
@@ -149,6 +160,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return
             # 404 is the common answer: the server has no such file.
             if error.code == 404:
+                if len(self.config.missing) >= MISSING_LIMIT:
+                    self.config.missing.clear()
                 self.config.missing.add(relative)
             self.send_error(error.code, error.reason)
             return
@@ -287,6 +300,12 @@ def store(destination: Path, body) -> None:
         raise
 
 
+class Server(http.server.ThreadingHTTPServer):
+    # Python's default lets 5 connections wait to be accepted; a page load
+    # opens several at once, and each request comes on its own connection.
+    request_queue_size = 128
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--bind", default="127.0.0.1", help="address to listen on (127.0.0.1)")
@@ -318,7 +337,7 @@ def main() -> int:
     if not config.wasm.is_file():
         print(f"warning: {config.wasm} does not exist yet; see README.md beside serve.py", file=sys.stderr)
 
-    server = http.server.ThreadingHTTPServer(
+    server = Server(
         (config.bind, config.port),
         lambda *args, **kwargs: Handler(*args, config=config, **kwargs),
     )
