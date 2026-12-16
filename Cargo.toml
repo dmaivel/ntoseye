@@ -58,6 +58,8 @@ sha2 = "0.10"
 subtle = "2.6"
 indexmap = "2.14.0"
 gdb-remote = "0.2"
+# The `#[command]` registry: every target, wasm included.
+inventory = "0.3"
 # Published with the same version, before this crate.
 ntoseye-macros = { version = "=0.54.0", path = "macros" }
 
@@ -84,15 +86,10 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 tower-http = { version = "0.7", default-features = false, features = ["cors"], optional = true }
 anyhow = { version = "1", optional = true }
 
-# Hosts with sockets, threads and a command registry in the linker's
-# sections; a WASI build (`web/`) has none of them and uses `inventory`.
+# Hosts with sockets and threads; a WASI build (`web/`) has neither.
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
 reqwest = { version = "0.13.4", default-features = false, features = [ "blocking", "rustls", "charset", "http2" ] }
 single-instance = "0.3.3"
-linkme = "0.3"
-
-[target.'cfg(target_os = "wasi")'.dependencies]
-inventory = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31.3", features = [ "process", "uio" ] }
