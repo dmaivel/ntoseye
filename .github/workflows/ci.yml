@@ -97,6 +97,23 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.label == 'default'
         run: cargo package --locked -p ntoseye-macros -p ntoseye
 
+  # The browser example (web/): the module, and the core's WASI side, which
+  # no other job compiles.
+  wasi:
+    name: wasm32-wasip1 (web)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --locked --target wasm32-wasip1 -p ntoseye-web -p ntoseye --no-default-features --features ntoseye/repl
+
   # The documentation site. Nitpicky warnings are errors, so a link to a
   # renamed page, heading, command, or SDK name fails here. The command
   # reference comes from this commit's registry; the dist feature set has
