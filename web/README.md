@@ -2,6 +2,8 @@
 
 This directory builds ntoseye's REPL as a WASI module (`wasm32-wasip1`) and runs it in a web page: open a crash dump and type commands, as with `ntoseye --dump <file>`. Only dumps are supported. Live targets (KD, the GDB stub, a VM's memory, dbgsrv) and the MCP, DAP, GDB-server and Python hosts are not.
 
+A hosted copy runs at [web.ntoseye.com](https://web.ntoseye.com).
+
 ```
 web/
   Cargo.toml, src/   the module: a WASI reactor around ntoseye's REPL
