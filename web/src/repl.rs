@@ -12,6 +12,7 @@ use ntoseye::base::error::Result;
 use ntoseye::base::output::{drop_leading_blank_lines, log_input_line, separate_prompt, write_fmt};
 use ntoseye::hosts::repl::{
     DispatchContext, Flow, MyCompleter, ReplState, ReplStore, Suggestion, TargetLoan, open_session,
+    print_opening,
 };
 use ntoseye::hosts::ui::muted;
 use ntoseye::session::Session;
@@ -28,8 +29,9 @@ pub struct LineRepl {
 impl LineRepl {
     /// Open the dump at `path` as the CLI opens one before its first
     /// prompt: a line naming it, the session's progress lines as they come,
-    /// then the warnings the attach raised (unreadable PRCB contexts, a
-    /// corrupt triage signature), set apart from the prompt by a blank line.
+    /// the warnings the attach raised (unreadable PRCB contexts, a corrupt
+    /// triage signature), what the dump is and where it stopped, then a
+    /// blank line before the prompt.
     pub fn open(path: &Path) -> Result<Self> {
         drop_leading_blank_lines();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -43,6 +45,7 @@ impl LineRepl {
         for notice in session.take_notices() {
             print_notice(&notice);
         }
+        print_opening(&mut session)?;
         let store = ReplStore::new(&session, DispatchContext::Interactive);
         let mut repl = Self {
             session,
