@@ -133,7 +133,7 @@ function syncGet(url) {
 }
 
 // Call `fn(ptr, len)` with `text` copied into the module's memory.
-function withString(text, fn) {
+function withString(fn, text) {
   const bytes = encoder.encode(text);
   const ptr = instance.exports.ntoseye_alloc(bytes.length);
   memory().set(bytes, ptr);
@@ -175,13 +175,13 @@ const handlers = {
     guarded(() => {
       // The transferred buffer itself, not a copy: a dump can be large.
       dumps.contents.set(name, new File(bytes, { readonly: true }));
-      const status = withString(`/work/dumps/${name}`, instance.exports.ntoseye_open);
+      const status = withString(instance.exports.ntoseye_open, `/work/dumps/${name}`);
       postMessage(status === 0 ? { type: "prompt", text: prompt() } : { type: "closed" });
     });
   },
   exec({ line }) {
     guarded(() => {
-      const status = withString(line, instance.exports.ntoseye_exec);
+      const status = withString(instance.exports.ntoseye_exec, line);
       postMessage(status === 0 ? { type: "prompt", text: prompt() } : { type: "closed" });
     });
   },
