@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use owo_colors::OwoColorize;
-use reedline::{Completer, History, HistoryItem, SearchDirection, SearchQuery, Suggestion};
+use reedline::{History, HistoryItem, SearchDirection, SearchQuery};
 use tern_sdk::keys::Key;
 use tern_sdk::ui::{self, Decor, Icon, Side};
 use tern_sdk::wire::{self, Edit, Event};
@@ -21,15 +21,13 @@ use tern_sdk::{Input, Node, Session, Surface, SurfaceOptions, View};
 use super::command::{
     command_registry, is_comment, parse_command, script_file_token, split_command_list,
 };
-use super::completion::ReplCaches;
+use super::completion::{MyCompleter, ReplCaches, Suggestion};
 use super::native::completions::{Popup, PopupKey};
 use super::native::palette::{Outcome, Palette, Tab};
 use super::native::{self, DIM, MNEMONIC, MUTED, NUMBER, REGISTER, STRING, SYMBOL, span};
 use super::palette::{RECENT_LINES, initial_tab};
 use super::terminal::{self, PromptMark};
-use super::{
-    CustomPrompt, MyCompleter, NATIVE_PROMPT, ReplState, TargetLoan, termination_requested,
-};
+use super::{CustomPrompt, NATIVE_PROMPT, ReplState, TargetLoan, termination_requested};
 use crate::backend::dbg_backend::{thread_kind, thread_label};
 use crate::base::output::prompting;
 

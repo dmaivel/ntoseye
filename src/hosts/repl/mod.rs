@@ -156,7 +156,7 @@ pub use commands::{ReplActions, command_reference_json, json_string, open_sessio
 pub use completion::*;
 pub use disasm::*;
 #[cfg(feature = "cli")]
-use line_editor::{CaretContext, CustomPrompt, MyCompleter, TrackingHighlighter, caret_context};
+use line_editor::{CustomPrompt, TrackingHighlighter};
 pub use memory_view::*;
 pub use remote::*;
 pub use stop::*;

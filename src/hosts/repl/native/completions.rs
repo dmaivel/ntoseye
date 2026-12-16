@@ -1,11 +1,10 @@
 //! The completion popup the Tern prompt's input field shows at its caret.
 
-use reedline::Suggestion;
 use tern_sdk::Node;
 use tern_sdk::keys::Key;
 use tern_sdk::ui::{self, Anchor, Icon, OverlaySize};
 
-use crate::hosts::repl::line_editor::SEARCH_LIMIT;
+use crate::hosts::repl::{SEARCH_LIMIT, Suggestion};
 
 /// How many completions the popup lists.
 pub const POPUP_LIMIT: usize = 100;
@@ -207,15 +206,13 @@ fn kind_icon(description: &str) -> Option<Icon> {
 
 #[cfg(test)]
 mod tests {
-    use reedline::Span;
-
     use super::*;
 
     fn completions(count: usize, at: usize) -> Vec<Suggestion> {
         (0..count)
             .map(|index| Suggestion {
                 value: format!("nt!S{index}"),
-                span: Span::new(at, at),
+                span: at..at,
                 ..Suggestion::default()
             })
             .collect()
@@ -243,7 +240,7 @@ mod tests {
 
         let mut word = completions(3, 0);
         for suggestion in &mut word {
-            suggestion.span = Span::new(0, 2);
+            suggestion.span = 0..2;
         }
         let typed = Popup::open(word, "nt", None).expect("a word opens the popup");
         assert_eq!((typed.word.as_str(), typed.more), ("nt", 0));
@@ -251,7 +248,7 @@ mod tests {
         // A number is not completed as it is typed; Tab still lists.
         let mut number = completions(3, 0);
         for suggestion in &mut number {
-            suggestion.span = Span::new(0, 4);
+            suggestion.span = 0..4;
         }
         assert!(Popup::open(number.clone(), "0x10", None).is_none());
         assert_eq!(Popup::new(number, "0x10", None).suggestions.len(), 3);
