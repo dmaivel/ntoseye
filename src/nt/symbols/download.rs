@@ -146,8 +146,81 @@ fn http_client() -> Result<&'static reqwest::blocking::Client> {
         .map_err(|error| Error::DebugInfo(error.clone()))
 }
 
-#[cfg(not(target_os = "wasi"))]
+/// How a download reaches a symbol server when ntoseye's own HTTP client
+/// cannot: an embedder without sockets (a WASI host, say) installs one with
+/// [`set_fetcher`], and every download goes through it.
+pub trait Fetcher: Send + Sync {
+    /// GET `url`'s body, calling `progress` with the bytes received so far
+    /// and the whole length (`None` while it is unknown) as they come.
+    fn get(&self, url: &str, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>>;
+
+    /// The URLs a batch of downloads asks for next, in order, for a fetcher
+    /// that can start them early, all at once. Each call replaces the last;
+    /// a batch ends with an empty one, after which any not asked for since
+    /// can be dropped.
+    fn prefetch(&self, _urls: &[String]) {}
+}
+
+static FETCHER: OnceLock<Box<dyn Fetcher>> = OnceLock::new();
+
+/// Send every download through `fetcher` from now on; false (and `fetcher`
+/// unused) if one is already installed.
+pub fn set_fetcher(fetcher: Box<dyn Fetcher>) -> bool {
+    FETCHER.set(fetcher).is_ok()
+}
+
 fn download_url_to_path(url: &str, path: &Path, filename: &str, pb: &ProgressBar) -> Result<()> {
+    match FETCHER.get() {
+        Some(fetcher) => fetch_to_path(fetcher.as_ref(), url, path, filename, pb),
+        None => download_with_client(url, path, filename, pb),
+    }
+}
+
+/// A download through an installed [`Fetcher`]. Its bar shows once the
+/// body's length is known (or a body without one has come): drawn before,
+/// a bar of length 0 is a full one, and a missing file draws none.
+fn fetch_to_path(
+    fetcher: &dyn Fetcher,
+    url: &str,
+    path: &Path,
+    filename: &str,
+    pb: &ProgressBar,
+) -> Result<()> {
+    let style = download_progress_style()?;
+    let mut shown = false;
+    let body = fetcher.get(url, &mut |received, total| {
+        if !shown && (total.is_some() || received > 0) {
+            pb.set_style(style.clone());
+            pb.set_length(total.unwrap_or(received));
+            pb.set_message(format_progress_name(filename));
+            shown = true;
+        }
+        if shown {
+            pb.set_position(received);
+        }
+    })?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_path = unique_temp_path(path);
+    if let Err(error) = std::fs::write(&tmp_path, &body) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error.into());
+    }
+    std::fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// WASI has no sockets, and so no client of ntoseye's own.
+#[cfg(target_os = "wasi")]
+fn download_with_client(url: &str, _: &Path, _: &str, _: &ProgressBar) -> Result<()> {
+    Err(Error::DebugInfo(format!(
+        "{url}: no fetcher installed to download with"
+    )))
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn download_with_client(url: &str, path: &Path, filename: &str, pb: &ProgressBar) -> Result<()> {
     let response = http_client()?.get(url).send()?;
     let response = response.error_for_status()?;
     let total_size = response.content_length().unwrap_or(0);
@@ -174,63 +247,6 @@ fn download_url_to_path(url: &str, path: &Path, filename: &str, pb: &ProgressBar
     }
     std::fs::rename(&tmp_path, path)?;
     Ok(())
-}
-
-/// WASI has no sockets: the embedder fetches the URL for the module (the
-/// browser example with a synchronous request from its worker, so a symbol
-/// server reached through the page's own origin needs no CORS), and the
-/// body is written to the file as a download is.
-#[cfg(target_os = "wasi")]
-fn download_url_to_path(url: &str, path: &Path, filename: &str, pb: &ProgressBar) -> Result<()> {
-    pb.set_style(download_progress_style()?);
-    pb.set_message(format_progress_name(filename));
-    let body = wasi_http::get(url)?;
-    pb.set_length(body.len() as u64);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp_path = unique_temp_path(path);
-    if let Err(error) = std::fs::write(&tmp_path, &body) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(error.into());
-    }
-    std::fs::rename(&tmp_path, path)?;
-    pb.set_position(body.len() as u64);
-    Ok(())
-}
-
-/// The HTTP GET a WASI embedder provides, as the `ntoseye_host` imports.
-#[cfg(target_os = "wasi")]
-mod wasi_http {
-    use crate::base::error::{Error, Result};
-
-    #[link(wasm_import_module = "ntoseye_host")]
-    unsafe extern "C" {
-        /// Fetch `url`: the HTTP status, or 0 when no response came, with
-        /// the body's length stored at `body_len`. The embedder keeps the
-        /// body for the [`http_body`] that follows.
-        fn http_get(url: *const u8, url_len: usize, body_len: *mut u32) -> u32;
-        /// Copy the last [`http_get`]'s body, `len` bytes, to `dst`.
-        fn http_body(dst: *mut u8, len: usize);
-    }
-
-    pub fn get(url: &str) -> Result<Vec<u8>> {
-        let mut len = 0u32;
-        // SAFETY: `url` is valid for its length and `len` is writable; the
-        // embedder writes only the length.
-        let status = unsafe { http_get(url.as_ptr(), url.len(), &mut len) };
-        if !(200..300).contains(&status) {
-            return Err(Error::DebugInfo(if status == 0 {
-                format!("{url}: request failed")
-            } else {
-                format!("{url}: HTTP status {status}")
-            }));
-        }
-        let mut body = vec![0u8; len as usize];
-        // SAFETY: `body` is writable for the `len` bytes the embedder copies.
-        unsafe { http_body(body.as_mut_ptr(), body.len()) };
-        Ok(body)
-    }
 }
 
 fn unique_temp_path(path: &Path) -> PathBuf {
@@ -433,13 +449,7 @@ fn resolve_pdb_job(job: &DownloadJob, request: &PdbRequest, pb: ProgressBar) -> 
         match source {
             SymbolSource::Cache | SymbolSource::LocalDirectory(_) => {}
             SymbolSource::Http(root) => {
-                let url = format!(
-                    "{}/{}/{}/{}",
-                    root.trim_end_matches('/'),
-                    request.server_name,
-                    request.identity.symbol_store_key(),
-                    request.server_name
-                );
+                let url = pdb_url(root, request);
                 let tmp_path = unique_temp_path(&job.path);
                 match download_url_to_path(&url, &tmp_path, &job.filename, &pb) {
                     Ok(()) => match validate_pdb_identity(&tmp_path, request.identity) {
@@ -472,6 +482,33 @@ fn resolve_pdb_job(job: &DownloadJob, request: &PdbRequest, pb: ProgressBar) -> 
     )))
 }
 
+/// Where the symbol server at `root` keeps `request`'s PDB.
+fn pdb_url(root: &str, request: &PdbRequest) -> String {
+    format!(
+        "{}/{}/{}/{}",
+        root.trim_end_matches('/'),
+        request.server_name,
+        request.identity.symbol_store_key(),
+        request.server_name
+    )
+}
+
+/// The URL `job` will ask a server for first, if it will ask one: for a
+/// fetcher to start early.
+fn first_url(job: &DownloadJob) -> Option<String> {
+    match &job.pdb {
+        Some(_) if job.cached_pdb_matches() => None,
+        Some(request) => request.sources.iter().find_map(|source| match source {
+            SymbolSource::Http(root) => Some(pdb_url(root, request)),
+            SymbolSource::Cache | SymbolSource::LocalDirectory(_) => None,
+        }),
+        None => job
+            .needs_download()
+            .then(|| job.urls.first().cloned())
+            .flatten(),
+    }
+}
+
 /// `quiet` hides the progress bars: a background fetch must not draw over
 /// the prompt of the thread that spawned it.
 pub fn download_jobs_parallel(jobs: Vec<DownloadJob>, quiet: bool) -> Vec<Result<PathBuf>> {
@@ -481,7 +518,12 @@ pub fn download_jobs_parallel(jobs: Vec<DownloadJob>, quiet: bool) -> Vec<Result
         MultiProgress::new()
     });
 
-    jobs.into_par_iter()
+    let fetcher = FETCHER.get();
+    if let Some(fetcher) = fetcher {
+        fetcher.prefetch(&jobs.iter().filter_map(first_url).collect::<Vec<_>>());
+    }
+    let results = jobs
+        .into_par_iter()
         .map(|job| {
             let mp = Arc::clone(&mp);
             let bar = (!quiet)
@@ -490,7 +532,11 @@ pub fn download_jobs_parallel(jobs: Vec<DownloadJob>, quiet: bool) -> Vec<Result
                 .unwrap_or_else(|| mp.add(ProgressBar::new(0)));
             download_job(&job, bar).map(|_| job.path)
         })
-        .collect::<Vec<_>>()
+        .collect::<Vec<_>>();
+    if let Some(fetcher) = fetcher {
+        fetcher.prefetch(&[]);
+    }
+    results
 }
 
 impl SymbolStore {

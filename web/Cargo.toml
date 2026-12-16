@@ -12,3 +12,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ntoseye = { path = "..", default-features = false, features = ["repl"] }
+# The version ntoseye uses: its progress bars are drawn for the page.
+indicatif = "0.18"

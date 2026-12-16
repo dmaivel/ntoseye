@@ -2,13 +2,15 @@
 //! example in `www/`. The page owns the terminal: it puts the dump in the
 //! module's filesystem, opens it with [`ntoseye_open`], and hands each line
 //! typed to [`ntoseye_exec`]. Commands print to stdout, as at the plain
-//! prompt. Symbol downloads go through the `ntoseye_host.http_get` import
-//! (see `ntoseye::nt::symbols`), which the page serves from its own origin.
+//! prompt. Symbol downloads go through the page (see [`fetch`]).
 //!
 //! Every export runs to completion on the caller's thread: WASI starts no
 //! threads, so symbol fetches block the line that needs them.
 
 #![cfg(target_os = "wasi")]
+
+mod fetch;
+mod progress;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -73,6 +75,8 @@ pub unsafe extern "C" fn ntoseye_free(ptr: *mut u8, len: usize) {
 pub unsafe extern "C" fn ntoseye_open(path: *const u8, len: usize) -> i32 {
     // SAFETY: as the caller promises.
     let path = unsafe { text(path, len) };
+    fetch::install();
+    progress::install();
     REPL.with_borrow_mut(|repl| {
         *repl = None;
         match LineRepl::open(&TargetSpec::Dump(PathBuf::from(path))) {

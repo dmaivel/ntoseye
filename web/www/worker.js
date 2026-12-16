@@ -4,8 +4,12 @@
 //
 // Messages in:  {type: "open", name, bytes}  put a dump in /work/dumps, open it
 //               {type: "exec", line}         run one prompt line
+//               {type: "resize", cols}       the terminal's width
 // Messages out: {type: "ready"} | {type: "out", data} | {type: "prompt", text}
 //               {type: "closed"} | {type: "fatal", message}
+//               {type: "fetch", handle, url, control, body, finished}
+//               {type: "abort", handle}  the symbol downloads the page makes
+//               for the module (main.js, fetchFor) while this thread waits
 
 import {
   ConsoleStdout,
@@ -43,37 +47,90 @@ let instance;
 const memory = () => new Uint8Array(instance.exports.memory.buffer);
 const view = () => new DataView(instance.exports.memory.buffer);
 
-// The body of the last http_get, for the http_body that follows it.
-let body = new Uint8Array();
+// The page's terminal width, as it last reported it.
+let columns = 80;
+
+// The module's requests (web/src/fetch.rs), by handle. With cross-origin
+// isolation the page fetches each one, streaming its body into shared
+// memory, and this thread blocks on them in short waits; without it, each
+// is one synchronous request, made when the module first asks about it.
+const requests = new Map();
+let nextHandle = 1;
+// Bumped by the page each time a request finishes, for http_wait.
+const finished = self.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
+// The largest body the page may deliver (each shared buffer's reserved size).
+const MAX_BODY = 2 ** 31;
 
 // ntoseye_host: the imports the module declares for what WASI lacks.
+// ntoseye's symbol path defaults to "/symbols", which serve.py proxies to
+// Microsoft's server, so every request stays on this origin.
 const host = {
-  // A synchronous GET (a worker may block): ntoseye's symbol path defaults
-  // to "/symbols", which serve.py proxies to Microsoft's server, so the
-  // request stays on this origin.
-  http_get(urlPtr, urlLen, bodyLenPtr) {
+  // The terminal's width, for progress bars (web/src/progress.rs).
+  term_columns: () => columns,
+  http_start(urlPtr, urlLen) {
     const url = decoder.decode(memory().subarray(urlPtr, urlPtr + urlLen));
-    body = new Uint8Array();
-    const request = new XMLHttpRequest();
-    request.open("GET", url, false);
-    request.responseType = "arraybuffer";
-    try {
-      request.send();
-    } catch {
-      view().setUint32(bodyLenPtr, 0, true);
-      return 0;
+    const handle = nextHandle++;
+    if (finished) {
+      const control = new SharedArrayBuffer(24);
+      const body = new SharedArrayBuffer(0, { maxByteLength: MAX_BODY });
+      const request = {
+        state: new Int32Array(control, 0, 2), // [done, status]
+        counts: new BigInt64Array(control, 8, 2), // [received, total or -1]
+        body,
+      };
+      Atomics.store(request.counts, 1, -1n);
+      requests.set(handle, request);
+      postMessage({ type: "fetch", handle, url, control, body, finished });
+    } else {
+      requests.set(handle, { url });
     }
-    if (request.status >= 200 && request.status < 300) {
-      body = new Uint8Array(request.response);
-    }
-    view().setUint32(bodyLenPtr, body.length, true);
-    return request.status;
+    return handle;
   },
-  http_body(dst, len) {
-    memory().set(body.subarray(0, len), dst);
-    body = new Uint8Array();
+  http_poll(handle, countsPtr) {
+    const request = requests.get(handle);
+    let done, status, received, total;
+    if (!finished) {
+      request.result ??= syncGet(request.url);
+      ({ status } = request.result);
+      done = true;
+      received = total = request.result.bytes.length;
+    } else {
+      done = Atomics.load(request.state, 0) !== 0;
+      status = Atomics.load(request.state, 1);
+      received = Atomics.load(request.counts, 0);
+      total = Atomics.load(request.counts, 1);
+    }
+    view().setBigUint64(countsPtr, BigInt(received), true);
+    view().setBigUint64(countsPtr + 8, total < 0 ? 2n ** 64n - 1n : BigInt(total), true);
+    return done ? status || 1 : 0;
+  },
+  http_wait(ms) {
+    if (finished) Atomics.wait(finished, 0, Atomics.load(finished, 0), ms);
+  },
+  http_body(handle, dst, len) {
+    const request = requests.get(handle);
+    const bytes = request.result?.bytes ?? new Uint8Array(request.body);
+    memory().set(bytes.subarray(0, len), dst);
+  },
+  http_release(handle) {
+    const request = requests.get(handle);
+    requests.delete(handle);
+    if (finished && !Atomics.load(request.state, 0)) postMessage({ type: "abort", handle });
   },
 };
+
+function syncGet(url) {
+  const xhr = new XMLHttpRequest();
+  xhr.open("GET", url, false);
+  xhr.responseType = "arraybuffer";
+  try {
+    xhr.send();
+  } catch {
+    return { status: 1, bytes: new Uint8Array() };
+  }
+  const ok = xhr.status >= 200 && xhr.status < 300;
+  return { status: xhr.status, bytes: ok ? new Uint8Array(xhr.response) : new Uint8Array() };
+}
 
 // Call `fn(ptr, len)` with `text` copied into the module's memory.
 function withString(text, fn) {
@@ -111,6 +168,9 @@ function guarded(fn) {
 }
 
 const handlers = {
+  resize({ cols }) {
+    columns = cols;
+  },
   open({ name, bytes }) {
     guarded(() => {
       // The transferred buffer itself, not a copy: a dump can be large.

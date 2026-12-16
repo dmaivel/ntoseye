@@ -58,7 +58,7 @@ pub fn pdb_from_memory_enabled() -> bool {
 
 #[cfg(not(target_os = "wasi"))]
 const DEFAULT_SYMBOL_SERVER: &str = "https://msdl.microsoft.com/download/symbols";
-/// A WASI embedder fetches for the module (see `download_url_to_path`); a
+/// A WASI embedder fetches for the module (see `download::Fetcher`); a
 /// browser cannot reach Microsoft's server across origins, so the default is
 /// a path on the page's own origin, which its server proxies there.
 #[cfg(target_os = "wasi")]

@@ -5,11 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ntoseye (WASI)</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/css/xterm.css">
+  <!-- The terminal's font, served with the page: a browser's own fallback
+       for `monospace` is not always fixed-width, and in a proportional font
+       xterm spaces every letter out to the widest one's cell. -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.3.1/latin-400.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.3.1/latin-700.css">
   <style>
     :root {
       color-scheme: dark;
       --bg: #0f1115;
       --panel: #171a21;
+      --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace;
       --line: #2a2f3a;
       --text: #d7dae0;
       --muted: #8b93a3;
@@ -47,7 +53,7 @@
     button:hover:not(:disabled), label.button:hover { border-color: var(--accent); }
     button:disabled { opacity: 0.45; cursor: default; }
     #commands { display: flex; gap: 6px; }
-    #commands button { font-family: ui-monospace, monospace; font-size: 13px; }
+    #commands button { font-family: var(--mono); font-size: 13px; }
     #status { margin-left: auto; color: var(--muted); }
     #status.busy::before {
       content: "";

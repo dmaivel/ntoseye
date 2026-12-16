@@ -5,7 +5,10 @@ proxy at /symbols/ to Microsoft's symbol server.
 The module fetches symbols from the page's own origin (its default symbol
 server is "/symbols"), so the browser makes no cross-origin request and
 needs no CORS. This server forwards each request upstream, follows the
-redirect to the server's storage, and returns the file.
+redirect to the server's storage, and returns the file. Each file it
+fetches is kept in ~/.ntoseye/symbols, the store native ntoseye downloads
+into, with the same <file>/<key>/<file> layout: a file either one fetched
+is served from disk, and survives page reloads and server restarts.
 
     cargo build --release --target wasm32-wasip1 -p ntoseye-web
     python3 web/serve.py            # then open http://127.0.0.1:8000/
@@ -29,6 +32,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DEFAULT_WASM = HERE.parent / "target" / "wasm32-wasip1" / "release" / "ntoseye_web.wasm"
 DEFAULT_UPSTREAM = "https://msdl.microsoft.com/download/symbols"
+# Native ntoseye's symbol store (src/nt/symbols/cache.rs).
+DEFAULT_CACHE = Path.home() / ".ntoseye" / "symbols"
 # A symbol server's paths are <file>/<key>/<file>; a name is one segment of
 # plain characters, so a request cannot climb out of the cache or the
 # upstream's path.
@@ -51,6 +56,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def end_headers(self) -> None:
         self.send_header("Cache-Control", self.cache_control)
+        # Cross-origin isolation, which the page needs for shared memory:
+        # the worker waits on the page's download of a symbol file in short
+        # steps, to show its progress. (The CDN the page loads its scripts
+        # and font from allows embedding them.)
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         super().end_headers()
 
     def do_GET(self) -> None:
@@ -110,27 +121,110 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
 
         with upstream:
-            # Read the whole body before answering: the module's request is
-            # synchronous and wants the length first, and a cached file must
-            # never be a partial one.
-            with tempfile.SpooledTemporaryFile(max_size=32 << 20) as body:
-                shutil.copyfileobj(upstream, body, CHUNK)
-                size = body.tell()
-                body.seek(0)
-                self.cache_control = IMMUTABLE
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(size))
-                self.end_headers()
-                shutil.copyfileobj(body, self.wfile, CHUNK)
-                if cache is not None:
-                    body.seek(0)
+            length = upstream.headers.get("Content-Length")
+            if length is None or not length.isdigit():
+                size = self.relay_whole(upstream, relative)
+            else:
+                size = self.relay_streaming(upstream, int(length), relative)
+        if size is not None:
+            self.log_message("symbol %s (%d bytes)", relative, size)
+
+    def relay_streaming(self, upstream, length: int, relative: str) -> int | None:
+        """Pass the upstream's body on as it comes, so the page can show the
+        download's progress, and keep it in the cache once all of it came."""
+        cache = self.config.cache
+        partial = None
+        if cache is not None:
+            try:
+                partial = Partial(cache / relative)
+            except OSError as error:
+                self.log_message("could not cache %s: %s", relative, error)
+        self.cache_control = IMMUTABLE
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        size = 0
+        try:
+            while chunk := upstream.read(CHUNK):
+                self.wfile.write(chunk)
+                size += len(chunk)
+                if partial is not None:
                     try:
-                        store(cache / relative, body)
+                        partial.write(chunk)
                     except OSError as error:
-                        # The client has its file; only the next one misses.
+                        # The client still gets its file; only the next one misses.
                         self.log_message("could not cache %s: %s", relative, error)
-        self.log_message("symbol %s (%d bytes)", relative, size)
+                        partial.discard()
+                        partial = None
+        except OSError as error:
+            # Either side went away: the page sees a short body and fails
+            # the download, and the cache keeps nothing.
+            self.log_message("symbol %s cut off after %d bytes: %s", relative, size, error)
+            self.close_connection = True
+            size = None
+        if partial is not None:
+            if size == length:
+                try:
+                    partial.commit()
+                except OSError as error:
+                    self.log_message("could not cache %s: %s", relative, error)
+            else:
+                partial.discard()
+        return size
+
+    def relay_whole(self, upstream, relative: str) -> int:
+        """Read a body of no stated length whole before answering: the page
+        wants its length first, and a cached file must never be a partial one."""
+        cache = self.config.cache
+        with tempfile.SpooledTemporaryFile(max_size=32 << 20) as body:
+            shutil.copyfileobj(upstream, body, CHUNK)
+            size = body.tell()
+            body.seek(0)
+            self.cache_control = IMMUTABLE
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            shutil.copyfileobj(body, self.wfile, CHUNK)
+            if cache is not None:
+                body.seek(0)
+                try:
+                    store(cache / relative, body)
+                except OSError as error:
+                    # The client has its file; only the next one misses.
+                    self.log_message("could not cache %s: %s", relative, error)
+        return size
+
+
+class Partial:
+    """A file being written under a temporary name next to `destination`,
+    renamed into place only when complete, so a reader never sees half."""
+
+    def __init__(self, destination: Path) -> None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(dir=destination.parent, prefix=".partial-")
+        self.destination = destination
+        self.temporary = temporary
+        self.out = os.fdopen(fd, "wb")
+
+    def write(self, chunk: bytes) -> None:
+        self.out.write(chunk)
+
+    def commit(self) -> None:
+        try:
+            self.out.close()
+            os.replace(self.temporary, self.destination)
+        except OSError:
+            self.discard()
+            raise
+
+    def discard(self) -> None:
+        self.out.close()
+        try:
+            os.unlink(self.temporary)
+        except OSError:
+            pass
 
 
 def store(destination: Path, body) -> None:
@@ -153,8 +247,15 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8000, help="port to listen on (8000)")
     parser.add_argument("--wasm", type=Path, default=DEFAULT_WASM, help="the built module")
     parser.add_argument("--upstream", default=DEFAULT_UPSTREAM, help="symbol server to proxy")
-    parser.add_argument(
-        "--cache", type=Path, help="keep proxied files here and serve them from it next time"
+    cache = parser.add_mutually_exclusive_group()
+    cache.add_argument(
+        "--cache",
+        type=Path,
+        default=DEFAULT_CACHE,
+        help=f"keep proxied files here and serve them from it next time ({DEFAULT_CACHE})",
+    )
+    cache.add_argument(
+        "--no-cache", dest="cache", action="store_const", const=None, help="keep no files"
     )
     parser.add_argument(
         "--timeout", type=float, default=60, help="seconds to wait for the upstream (60)"
@@ -171,6 +272,8 @@ def main() -> int:
         lambda *args, **kwargs: Handler(*args, config=config, **kwargs),
     )
     print(f"serving http://{config.bind}:{config.port}/ (symbols from {config.upstream})")
+    if config.cache is not None:
+        print(f"caching symbols in {config.cache}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

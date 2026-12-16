@@ -9,7 +9,9 @@ and Python hosts.
 
 ```
 web/
-  Cargo.toml, src/lib.rs   the module: a WASI reactor around ntoseye's REPL
+  Cargo.toml, src/         the module: a WASI reactor around ntoseye's REPL,
+                           with the symbol downloads and progress bars it
+                           hands to the page
   serve.py                 serves the page and the module, and proxies /symbols/
   www/                     the page: a terminal (xterm.js) and the worker
 ```
@@ -35,7 +37,8 @@ prompt.
 | `--port`, `--bind` | `8000`, `127.0.0.1` | where to listen |
 | `--wasm` | `target/wasm32-wasip1/release/ntoseye_web.wasm` | the module to serve |
 | `--upstream` | `https://msdl.microsoft.com/download/symbols` | the symbol server to proxy |
-| `--cache DIR` | none | keep proxied files in `DIR` and serve them from there next time |
+| `--cache DIR` | `~/.ntoseye/symbols` | keep proxied files in `DIR` and serve them from there next time |
+| `--no-cache` | | keep no files; every request goes upstream |
 
 The page loads xterm.js and the WASI shim
 ([`@bjorn3/browser_wasi_shim`](https://github.com/bjorn3/browser_wasi_shim))
@@ -48,17 +51,42 @@ also its `HOME`. The page writes the dump into it as `/work/dumps/<name>`,
 and ntoseye opens that path as it would a file on disk. ntoseye keeps its
 symbol cache in the same place, at `/work/.ntoseye/symbols/<file>/<key>/<file>`,
 as it does natively. The filesystem lives in the worker's memory and is
-gone when the page reloads. Because the cache does not survive a reload,
-use `serve.py --cache` to keep repeat opens fast.
+gone when the page reloads. `serve.py` therefore keeps every file it
+proxies in `~/.ntoseye/symbols`, the store native ntoseye downloads into,
+and serves repeat requests from there: after a reload, a restart, or a
+native session that fetched the same files.
 
-**Symbols.** WASI has no sockets. The module therefore imports one function
-from the page, `ntoseye_host.http_get`. The worker serves it with a
-synchronous `XMLHttpRequest`, which is allowed in a worker. On WASI,
-ntoseye's default symbol server is the relative path `/symbols`, so every
-request goes to the page's own origin and CORS never applies. `serve.py`
-forwards each `/symbols/<file>/<key>/<file>` request to Microsoft's server
-and follows the redirect to its storage. Other servers can still be added
-with `NTOSEYE_PDB_SERVERS`, but only same-origin ones work from a page.
+**Symbols.** WASI has no sockets. ntoseye sends its downloads through a
+fetcher an embedder installs (`nt::symbols::download::Fetcher`), and the
+module's (`src/fetch.rs`) asks the page for each URL through the
+`ntoseye_host.http_*` imports. The page fetches it and streams the body
+into memory it shares with the worker. The worker blocks on the request in
+short waits, so the module can draw the download's progress between them.
+When ntoseye downloads a batch (every module's image, then every PDB), it
+tells the fetcher the URLs first, and the page starts them all at once; the
+browser runs six at a time against `serve.py`.
+
+Shared memory needs the page to be cross-origin isolated, which `serve.py`
+asks for with the `Cross-Origin-Opener-Policy` and
+`Cross-Origin-Embedder-Policy` headers. Served without them, the worker
+falls back to one synchronous `XMLHttpRequest` per download: one at a
+time, with no progress until each is done.
+
+On WASI, ntoseye's default symbol server is the relative path `/symbols`,
+so every request goes to the page's own origin and CORS never applies.
+`serve.py` forwards each `/symbols/<file>/<key>/<file>` request to
+Microsoft's server, follows the redirect to its storage, and passes the
+body on as it arrives. Other servers can still be added with
+`NTOSEYE_PDB_SERVERS`, but only same-origin ones work from a page.
+
+**Progress bars.** WASI cannot tell indicatif how wide the terminal is, and
+it would assume 79 columns. The module (`src/progress.rs`) draws each bar
+ntoseye shows to a terminal whose width the page reports instead.
+
+**The font.** The page loads its own fixed-width font (JetBrains Mono). A
+browser's fallback for `monospace` is not always fixed-width, and in a
+proportional font xterm.js spaces every letter out to the widest one's
+cell.
 
 **The prompt.** The module is a reactor. It exports `ntoseye_open`,
 `ntoseye_exec` (one line) and `ntoseye_prompt`, and does not read stdin.
@@ -73,15 +101,15 @@ would in a terminal.
 **Threads.** WASI has no threads, so everything runs to completion on the
 worker's thread. Symbols that a native session would fetch in the
 background are fetched before the command that needs them returns. rayon
-runs its work on that same thread.
+runs its work on that same thread; downloads still overlap, on the page.
 
 ## Limits
 
 - **The first open of a triage dump is slow.** A triage dump holds almost
   no memory. To read each module's PDB identity, ntoseye downloads the
-  module's image, and each download is one synchronous request after
-  another. For a typical kernel triage dump that is a couple of hundred
-  images. With `--cache`, the next open is quick.
+  module's image. For a typical kernel triage dump that is a couple of
+  hundred images, which takes a minute or two from Microsoft's server even
+  six at a time. `serve.py` caches them, so the next open is quick.
 - **Commands cannot be interrupted.** Ctrl+C clears the line being edited;
   it cannot stop a command that is already running.
 - **Memory is limited.** wasm32 can address 4 GiB at most, and the dump is

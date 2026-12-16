@@ -1655,6 +1655,7 @@ dependencies = [
 name = "ntoseye-web"
 version = "0.54.0"
 dependencies = [
+ "indicatif",
  "ntoseye",
 ]
 
