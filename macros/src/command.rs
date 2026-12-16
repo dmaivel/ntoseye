@@ -1061,7 +1061,6 @@ impl Command {
             const WORDS_LEN: usize = #usage::completion_len(ARGS);
             const WORDS: [crate::hosts::repl::CompletionStrategy; WORDS_LEN] =
                 #usage::completion_words(ARGS);
-            #[linkme::distributed_slice(crate::hosts::repl::COMMANDS)]
             static SPEC: crate::hosts::repl::CommandSpec = crate::hosts::repl::CommandSpec {
                 names: &[#(#names),*],
                 category: #category,
@@ -1079,6 +1078,7 @@ impl Command {
                 flow: crate::hosts::repl::Flow::#flow,
                 handler: crate::hosts::repl::CommandHandler::#handler(repl),
             };
+            inventory::submit! { crate::hosts::repl::RegisteredCommand(&SPEC) }
         })
     }
 

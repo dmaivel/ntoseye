@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "wasi"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MemoryRegion {
     start: u64,
@@ -5,6 +6,7 @@ struct MemoryRegion {
     length: u64,
 }
 
+#[cfg(not(target_os = "wasi"))]
 impl MemoryRegion {
     /// Host address of the `len` bytes at `offset` into the region, if they
     /// all lie inside it.
@@ -1236,5 +1238,8 @@ mod platform {
         }
     }
 }
+
+#[cfg(target_os = "wasi")]
+use crate::base::wasi as platform;
 
 pub use platform::VmHandle;

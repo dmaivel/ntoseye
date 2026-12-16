@@ -2,6 +2,8 @@
 
 `ntoseye` is a Windows debugger for Linux, macOS, and Windows. It debugs the Windows kernel and user-mode processes on virtual and physical machines, and analyzes crash dumps offline, using WinDbg's command language.
 
+Try it on a crash dump [in your browser](https://web.ntoseye.com).
+
 | Debugging via REPL | Debugging via VS Code + DAP |
 | - | - |
 | ![The ntoseye REPL](../media/repl.webp) | ![ntoseye in VS Code](../media/vscode.webp) |

@@ -18,6 +18,8 @@ pub(crate) use pipe::{create_test_server, wait_for_client};
 pub type SerialStream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 pub type SerialStream = pipe::PipeStream;
+#[cfg(target_os = "wasi")]
+pub use crate::base::wasi::SerialStream;
 
 pub enum KdTransport {
     Serial(SerialStream),

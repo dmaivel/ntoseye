@@ -33,15 +33,12 @@ use crate::backend::dbg_backend::DebugBackend;
 use crate::backend::dbg_backend::thread_label;
 use crate::backend::dbg_backend::{BackendCapability, DebugCapability};
 use crate::base::diagnostics;
-#[cfg(feature = "cli")]
 use crate::base::error::{Error, Result};
 #[cfg(feature = "cli")]
 use crate::base::output::{
     self, drop_leading_blank_lines, log_input_line, prompting, separate_prompt,
 };
-#[cfg(feature = "cli")]
 use crate::base::time::unix_time_to_iso;
-#[cfg(feature = "cli")]
 use crate::base::types::VirtAddr;
 #[cfg(feature = "python")]
 use crate::hosts::python::embed;
@@ -51,7 +48,6 @@ use crate::nt::guest::ModuleSymbolLoadReport;
 use crate::nt::symbols::{ntoseye_home, split_query_module};
 #[cfg(all(any(unix, windows), feature = "cli"))]
 use crate::nt::target::InterruptRequester;
-#[cfg(feature = "cli")]
 use crate::nt::target::Target;
 #[cfg(feature = "cli")]
 use crate::session::Motion;
@@ -156,7 +152,7 @@ pub use commands::{ReplActions, command_reference_json, json_string, open_sessio
 pub use completion::*;
 pub use disasm::*;
 #[cfg(feature = "cli")]
-use line_editor::{CaretContext, CustomPrompt, MyCompleter, TrackingHighlighter, caret_context};
+use line_editor::{CustomPrompt, TrackingHighlighter};
 pub use memory_view::*;
 pub use remote::*;
 pub use stop::*;
@@ -913,7 +909,6 @@ fn run_startup_commands(state: &mut ReplState<'_>, commands: &[String]) -> Resul
 }
 
 /// What the session found of the target's kernel.
-#[cfg(feature = "cli")]
 struct KernelSummary {
     /// `NtBuildNumber`, when the kernel was found.
     build: Option<u16>,
@@ -923,7 +918,6 @@ struct KernelSummary {
 }
 
 /// What a user-mode minidump captured, as the session opens with it.
-#[cfg(feature = "cli")]
 struct UserDumpSummary {
     /// `charmap.exe (PID 1234)`.
     process: String,
@@ -940,7 +934,6 @@ struct UserDumpSummary {
 }
 
 /// The session's opening summary of the target's kernel.
-#[cfg(feature = "cli")]
 fn print_target(target: &KernelSummary) {
     outln!("\n{}", ui::label("target"));
     match (target.build, target.base) {
@@ -965,7 +958,6 @@ fn print_target(target: &KernelSummary) {
 
 /// What a user-mode minidump captured, for the session's opening summary;
 /// `None` for a kernel target.
-#[cfg(feature = "cli")]
 fn user_dump_summary(target: &Target) -> Option<UserDumpSummary> {
     let dump = target.user_dump()?;
     let info = dump.info();
@@ -997,7 +989,6 @@ fn user_dump_summary(target: &Target) -> Option<UserDumpSummary> {
 }
 
 /// The session's opening summary of a user-mode minidump.
-#[cfg(feature = "cli")]
 fn print_user_dump_target(dump: &UserDumpSummary) {
     outln!("\n{}", ui::label("user-mode minidump"));
     outln!("  {} {}", ui::muted("process  "), dump.process);
@@ -1019,7 +1010,6 @@ fn print_user_dump_target(dump: &UserDumpSummary) {
 }
 
 /// What a live user-mode target is, as the session opens with it.
-#[cfg(feature = "cli")]
 struct LiveUserSummary {
     /// The process id, as hex.
     process: String,
@@ -1030,7 +1020,6 @@ struct LiveUserSummary {
 }
 
 /// The live process's details, `None` for every other target.
-#[cfg(feature = "cli")]
 fn live_user_summary(target: &Target) -> Option<LiveUserSummary> {
     let process = target.live_user_process()?;
     let image = process
@@ -1045,7 +1034,6 @@ fn live_user_summary(target: &Target) -> Option<LiveUserSummary> {
     })
 }
 
-#[cfg(feature = "cli")]
 fn print_live_user_target(live: &LiveUserSummary) {
     outln!("\n{}", ui::label("live user-mode process"));
     outln!("  {} {}", ui::muted("process  "), live.process);
@@ -1061,6 +1049,51 @@ fn print_live_user_target(live: &LiveUserSummary) {
     outln!();
 }
 
+/// What the prompt shows before its first line: what the target is, what its
+/// backend cannot do, and where it stopped.
+pub fn print_opening(ctx: &mut Session) -> Result<()> {
+    let debugger = &mut ctx.target;
+    if let Some(dump) = user_dump_summary(debugger) {
+        print_user_dump_target(&dump);
+    } else if let Some(live) = live_user_summary(debugger) {
+        print_live_user_target(&live);
+    } else {
+        // Triage dumps may lack the ntoskrnl PE header needed for full kernel
+        // discovery; a missing kernel is non-fatal and commands that need it
+        // fail individually.
+        let target = match debugger.startup_message_data() {
+            Ok(message_data) => KernelSummary {
+                build: Some(message_data.build_number),
+                base: Some(message_data.base_address.0),
+                modules: Some(message_data.loaded_module_list.0),
+            },
+            Err(Error::NtoskrnlNotFound) | Err(Error::AddressNotInDump(_)) => KernelSummary {
+                build: None,
+                base: debugger.kernel_base().map(|base| base.0),
+                modules: None,
+            },
+            Err(e) => return Err(e),
+        };
+        print_target(&target);
+    }
+    print_backend_capability_warning(&ctx.backend.capabilities());
+
+    if ctx.backend.supports(DebugCapability::ReadRegisters) {
+        // A user dump written for an exception stops on the thread that
+        // raised it; `.ecxr` selects the exception's own context.
+        let cause = ctx.target.user_exception().map(|exception| {
+            format!(
+                "{} {:#x}  {}",
+                ui::muted("exception"),
+                exception.code,
+                ui::muted(".ecxr selects its context, .exr -1 shows its record")
+            )
+        });
+        print_break_context_at(ctx, None, cause);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "cli")]
 fn start_repl_with_mode(ctx: &mut Session, plain: bool, startup: &Startup) -> Result<()> {
     if startup.batch {
@@ -1074,7 +1107,6 @@ fn start_repl_with_mode(ctx: &mut Session, plain: bool, startup: &Startup) -> Re
         diagnostics::print_notice(&notice);
     }
     let debugger: &mut Target = &mut ctx.target;
-    let client: &mut dyn DebugBackend = ctx.backend.as_mut();
 
     let interrupt = debugger.interrupt_requester();
     ctrlc::set_handler(move || interrupt.raise())?;
@@ -1116,49 +1148,9 @@ fn start_repl_with_mode(ctx: &mut Session, plain: bool, startup: &Startup) -> Re
     print_python_commands_notice();
     print_alias_load_failures(&alias_report);
 
-    if startup.batch {
-        // A batch run's output is its commands'.
-    } else if let Some(dump) = user_dump_summary(debugger) {
-        print_user_dump_target(&dump);
-    } else if let Some(live) = live_user_summary(debugger) {
-        print_live_user_target(&live);
-    } else {
-        // Triage dumps may lack the ntoskrnl PE header needed for full kernel
-        // discovery; a missing kernel is non-fatal and commands that need it
-        // fail individually.
-        let target = match debugger.startup_message_data() {
-            Ok(message_data) => KernelSummary {
-                build: Some(message_data.build_number),
-                base: Some(message_data.base_address.0),
-                modules: Some(message_data.loaded_module_list.0),
-            },
-            Err(Error::NtoskrnlNotFound) | Err(Error::AddressNotInDump(_)) => KernelSummary {
-                build: None,
-                base: debugger.kernel_base().map(|base| base.0),
-                modules: None,
-            },
-            Err(e) => return Err(e),
-        };
-        print_target(&target);
-    }
+    // A batch run's output is its commands'.
     if !startup.batch {
-        print_backend_capability_warning(&client.capabilities());
-    }
-
-    let has_register_context = client.supports(DebugCapability::ReadRegisters);
-
-    if has_register_context && !startup.batch {
-        // A user dump written for an exception stops on the thread that
-        // raised it; `.ecxr` selects the exception's own context.
-        let cause = ctx.target.user_exception().map(|exception| {
-            format!(
-                "{} {:#x}  {}",
-                ui::muted("exception"),
-                exception.code,
-                ui::muted(".ecxr selects its context, .exr -1 shows its record")
-            )
-        });
-        print_break_context_at(ctx, None, cause);
+        print_opening(ctx)?;
     }
     let debugger: &mut Target = &mut ctx.target;
     let client: &mut dyn DebugBackend = ctx.backend.as_mut();

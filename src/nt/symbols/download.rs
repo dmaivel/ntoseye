@@ -107,24 +107,77 @@ pub(super) fn task_progress_style() -> ProgressStyle {
 }
 
 pub(super) fn download_job(job: &DownloadJob, pb: ProgressBar) -> Result<()> {
-    if let Some(request) = &job.pdb {
-        return resolve_pdb_job(job, request, pb);
+    match acquire_local(job)? {
+        Acquisition::Done => Ok(()),
+        Acquisition::Download { urls, attempts } => download_from(job, &urls, attempts, &pb),
     }
-    if !job.needs_download() {
-        return Ok(());
-    }
+}
 
-    let mut last_err = None;
-    for url in &job.urls {
-        match download_url_to_path(url, &job.path, &job.filename, &pb) {
-            Ok(()) => {
-                pb.finish_and_clear();
-                return Ok(());
+/// What acquiring a job takes once its local sources are checked.
+enum Acquisition {
+    /// Nothing more: the file is in place.
+    Done,
+    /// A download from the first of `urls` that has the file; `attempts`
+    /// says why each local source did not, for a PDB job's error.
+    Download {
+        urls: Vec<String>,
+        attempts: Vec<String>,
+    },
+}
+
+/// The local half of acquiring `job`: whether its file is in place, or a
+/// local symbol directory has it, and if neither, the URLs to download it
+/// from, in order.
+fn acquire_local(job: &DownloadJob) -> Result<Acquisition> {
+    let Some(request) = &job.pdb else {
+        return Ok(if job.needs_download() {
+            Acquisition::Download {
+                urls: job.urls.clone(),
+                attempts: Vec::new(),
             }
+        } else {
+            Acquisition::Done
+        });
+    };
+    let mut attempts = Vec::new();
+    if resolve_local_sources(job, request, &mut attempts, &mut HashSet::new())? {
+        return Ok(Acquisition::Done);
+    }
+    let urls = request
+        .sources
+        .iter()
+        .filter_map(|source| match source {
+            SymbolSource::Http(root) => Some(pdb_url(root, request)),
+            SymbolSource::Cache | SymbolSource::LocalDirectory(_) => None,
+        })
+        .collect();
+    Ok(Acquisition::Download { urls, attempts })
+}
+
+/// The remote half of acquiring `job`: download it from the first of
+/// `urls` that has it (for a PDB, with the identity the image records).
+fn download_from(
+    job: &DownloadJob,
+    urls: &[String],
+    attempts: Vec<String>,
+    pb: &ProgressBar,
+) -> Result<()> {
+    let result = match &job.pdb {
+        Some(request) => download_pdb(job, request, urls, attempts, pb),
+        None => download_image(job, urls, pb),
+    };
+    pb.finish_and_clear();
+    result
+}
+
+fn download_image(job: &DownloadJob, urls: &[String], pb: &ProgressBar) -> Result<()> {
+    let mut last_err = None;
+    for url in urls {
+        match download_url_to_path(url, &job.path, &job.filename, pb) {
+            Ok(()) => return Ok(()),
             Err(error) => last_err = Some(error),
         }
     }
-    pb.finish_and_clear();
     Err(last_err
         .unwrap_or_else(|| Error::DebugInfo("no symbol server URL to download from".into())))
 }
@@ -133,6 +186,7 @@ pub(super) fn download_job(job: &DownloadJob, pb: ProgressBar) -> Result<()> {
 /// root certificate in the system's store (hundreds of files) and starts
 /// the thread that drives its requests, and a shared client also keeps its
 /// connection to a symbol server open for the next request.
+#[cfg(not(target_os = "wasi"))]
 fn http_client() -> Result<&'static reqwest::blocking::Client> {
     static CLIENT: LazyLock<std::result::Result<reqwest::blocking::Client, String>> =
         LazyLock::new(|| {
@@ -145,7 +199,81 @@ fn http_client() -> Result<&'static reqwest::blocking::Client> {
         .map_err(|error| Error::DebugInfo(error.clone()))
 }
 
+/// How a download reaches a symbol server when ntoseye's own HTTP client
+/// cannot: an embedder without sockets (a WASI host, say) installs one with
+/// [`set_fetcher`], and every download goes through it.
+pub trait Fetcher: Send + Sync {
+    /// GET `url`'s body, calling `progress` with the bytes received so far
+    /// and the whole length (`None` while it is unknown) as they come.
+    fn get(&self, url: &str, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>>;
+
+    /// The URLs a batch of downloads asks for next, in order, for a fetcher
+    /// that can start them early, all at once. Each call replaces the last;
+    /// a batch ends with an empty one, after which any not asked for since
+    /// can be dropped.
+    fn prefetch(&self, _urls: &[String]) {}
+}
+
+static FETCHER: OnceLock<Box<dyn Fetcher>> = OnceLock::new();
+
+/// Send every download through `fetcher` from now on; false (and `fetcher`
+/// unused) if one is already installed.
+pub fn set_fetcher(fetcher: Box<dyn Fetcher>) -> bool {
+    FETCHER.set(fetcher).is_ok()
+}
+
 fn download_url_to_path(url: &str, path: &Path, filename: &str, pb: &ProgressBar) -> Result<()> {
+    match FETCHER.get() {
+        Some(fetcher) => fetch_to_path(fetcher.as_ref(), url, path, filename, pb),
+        None => download_with_client(url, path, filename, pb),
+    }
+}
+
+/// A download through an installed [`Fetcher`]. Its bar shows once the
+/// body's length is known (or a body without one has come): drawn before,
+/// a bar of length 0 is a full one, and a missing file draws none.
+fn fetch_to_path(
+    fetcher: &dyn Fetcher,
+    url: &str,
+    path: &Path,
+    filename: &str,
+    pb: &ProgressBar,
+) -> Result<()> {
+    let style = download_progress_style()?;
+    let mut shown = false;
+    let body = fetcher.get(url, &mut |received, total| {
+        if !shown && (total.is_some() || received > 0) {
+            pb.set_style(style.clone());
+            pb.set_length(total.unwrap_or(received));
+            pb.set_message(format_progress_name(filename));
+            shown = true;
+        }
+        if shown {
+            pb.set_position(received);
+        }
+    })?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_path = unique_temp_path(path);
+    if let Err(error) = std::fs::write(&tmp_path, &body) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error.into());
+    }
+    std::fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// WASI has no sockets, and so no client of ntoseye's own.
+#[cfg(target_os = "wasi")]
+fn download_with_client(url: &str, _: &Path, _: &str, _: &ProgressBar) -> Result<()> {
+    Err(Error::DebugInfo(format!(
+        "{url}: no fetcher installed to download with"
+    )))
+}
+
+#[cfg(not(target_os = "wasi"))]
+fn download_with_client(url: &str, path: &Path, filename: &str, pb: &ProgressBar) -> Result<()> {
     let response = http_client()?.get(url).send()?;
     let response = response.error_for_status()?;
     let total_size = response.content_length().unwrap_or(0);
@@ -178,7 +306,7 @@ fn unique_temp_path(path: &Path) -> PathBuf {
     static DOWNLOAD_SEQ: AtomicU64 = AtomicU64::new(0);
     path.with_extension(format!(
         "tmp-{}-{}",
-        std::process::id(),
+        crate::base::process::process_id(),
         DOWNLOAD_SEQ.fetch_add(1, Ordering::Relaxed)
     ))
 }
@@ -363,54 +491,50 @@ fn resolve_local_sources(
     Ok(false)
 }
 
-fn resolve_pdb_job(job: &DownloadJob, request: &PdbRequest, pb: ProgressBar) -> Result<()> {
-    let mut attempts = Vec::new();
-    let mut seen_paths = HashSet::new();
-    if resolve_local_sources(job, request, &mut attempts, &mut seen_paths)? {
-        return Ok(());
-    }
-
-    for source in &request.sources {
-        match source {
-            SymbolSource::Cache | SymbolSource::LocalDirectory(_) => {}
-            SymbolSource::Http(root) => {
-                let url = format!(
-                    "{}/{}/{}/{}",
-                    root.trim_end_matches('/'),
-                    request.server_name,
-                    request.identity.symbol_store_key(),
-                    request.server_name
-                );
-                let tmp_path = unique_temp_path(&job.path);
-                match download_url_to_path(&url, &tmp_path, &job.filename, &pb) {
-                    Ok(()) => match validate_pdb_identity(&tmp_path, request.identity) {
-                        Ok(()) => {
-                            if let Some(parent) = job.path.parent() {
-                                std::fs::create_dir_all(parent)?;
-                            }
-                            std::fs::rename(&tmp_path, &job.path)?;
-                            pb.finish_and_clear();
-                            return Ok(());
-                        }
-                        Err(reason) => {
-                            let _ = std::fs::remove_file(&tmp_path);
-                            attempts.push(format!("{}: {}", url, reason));
-                        }
-                    },
-                    Err(err) => {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        attempts.push(format!("{}: {}", url, err));
+fn download_pdb(
+    job: &DownloadJob,
+    request: &PdbRequest,
+    urls: &[String],
+    mut attempts: Vec<String>,
+    pb: &ProgressBar,
+) -> Result<()> {
+    for url in urls {
+        let tmp_path = unique_temp_path(&job.path);
+        match download_url_to_path(url, &tmp_path, &job.filename, pb) {
+            Ok(()) => match validate_pdb_identity(&tmp_path, request.identity) {
+                Ok(()) => {
+                    if let Some(parent) = job.path.parent() {
+                        std::fs::create_dir_all(parent)?;
                     }
+                    std::fs::rename(&tmp_path, &job.path)?;
+                    return Ok(());
                 }
+                Err(reason) => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    attempts.push(format!("{}: {}", url, reason));
+                }
+            },
+            Err(err) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                attempts.push(format!("{}: {}", url, err));
             }
         }
     }
-
-    pb.finish_and_clear();
     Err(Error::DebugInfo(format!(
         "no matching PDB found; attempted {}",
         attempts.join("; ")
     )))
+}
+
+/// Where the symbol server at `root` keeps `request`'s PDB.
+fn pdb_url(root: &str, request: &PdbRequest) -> String {
+    format!(
+        "{}/{}/{}/{}",
+        root.trim_end_matches('/'),
+        request.server_name,
+        request.identity.symbol_store_key(),
+        request.server_name
+    )
 }
 
 /// `quiet` hides the progress bars: a background fetch must not draw over
@@ -422,16 +546,44 @@ pub fn download_jobs_parallel(jobs: Vec<DownloadJob>, quiet: bool) -> Vec<Result
         MultiProgress::new()
     });
 
-    jobs.into_par_iter()
+    // Every job's local sources first: a fetcher then hears the URL each
+    // remaining job asks for first before any is asked for, to start them
+    // all at once.
+    let plans: Vec<_> = jobs
+        .into_par_iter()
         .map(|job| {
-            let mp = Arc::clone(&mp);
-            let bar = (!quiet)
-                .then(|| output::native_progress_bar(0, "downloading symbols"))
-                .flatten()
-                .unwrap_or_else(|| mp.add(ProgressBar::new(0)));
-            download_job(&job, bar).map(|_| job.path)
+            let plan = acquire_local(&job);
+            (job, plan)
         })
-        .collect::<Vec<_>>()
+        .collect();
+    let fetcher = FETCHER.get();
+    if let Some(fetcher) = fetcher {
+        let first: Vec<String> = plans
+            .iter()
+            .filter_map(|(_, plan)| match plan {
+                Ok(Acquisition::Download { urls, .. }) => urls.first().cloned(),
+                Ok(Acquisition::Done) | Err(_) => None,
+            })
+            .collect();
+        fetcher.prefetch(&first);
+    }
+    let results = plans
+        .into_par_iter()
+        .map(|(job, plan)| -> Result<PathBuf> {
+            if let Acquisition::Download { urls, attempts } = plan? {
+                let bar = (!quiet)
+                    .then(|| output::native_progress_bar(0, "downloading symbols"))
+                    .flatten()
+                    .unwrap_or_else(|| mp.add(ProgressBar::new(0)));
+                download_from(&job, &urls, attempts, &bar)?;
+            }
+            Ok(job.path)
+        })
+        .collect::<Vec<_>>();
+    if let Some(fetcher) = fetcher {
+        fetcher.prefetch(&[]);
+    }
+    results
 }
 
 impl SymbolStore {

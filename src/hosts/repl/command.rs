@@ -3,21 +3,30 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use linkme::distributed_slice;
-
 use crate::base::error::Result;
 use crate::hosts::repl::usage::ArgGrammar;
 use crate::hosts::repl::{CompletionStrategy, Flow, ReplState, error};
 use crate::hosts::ui;
 use crate::session::effects::{Effects, Refusal};
 
-#[distributed_slice]
-pub static COMMANDS: [CommandSpec];
+/// One [`CommandSpec`] as `#[command]` registers it: `inventory` gathers
+/// them through constructors that run before `main` natively, and before
+/// any export in the WASI module (the embedder runs them first).
+pub struct RegisteredCommand(pub &'static CommandSpec);
+
+inventory::collect!(RegisteredCommand);
+
+/// Every `#[command]`'s spec.
+pub fn commands() -> impl Iterator<Item = &'static CommandSpec> {
+    inventory::iter::<RegisteredCommand>
+        .into_iter()
+        .map(|registered| registered.0)
+}
 
 /// One command: its names and help (the REPL's `help`, the docs' command
 /// reference), how its arguments complete, what it needs and changes
 /// ([`Effects`], which [`crate::session::Session::admit`] enforces), and its
-/// handler. Every `#[command]` registers one in [`COMMANDS`].
+/// handler. Every `#[command]` registers one; [`commands`] lists them.
 pub struct CommandSpec {
     pub names: &'static [&'static str],
     /// The `help` listing's and the command reference's group.
@@ -145,12 +154,12 @@ pub fn command_registry() -> &'static CommandRegistry {
     static REGISTRY: OnceLock<CommandRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| {
         assert!(
-            !COMMANDS.is_empty(),
+            commands().next().is_some(),
             "REPL command registry is empty; command modules may have been dropped"
         );
 
         let mut by_name = HashMap::new();
-        for spec in COMMANDS {
+        for spec in commands() {
             assert!(!spec.names.is_empty(), "REPL command spec has no names");
             for &name in spec.names {
                 let old = by_name.insert(name, spec);
@@ -624,7 +633,7 @@ mod tests {
     #[test]
     fn completion_covers_every_argument() {
         let mut uncovered = Vec::new();
-        for spec in COMMANDS {
+        for spec in commands() {
             let name = spec.names[0];
             let mut at = 0;
             let mut rest = None;

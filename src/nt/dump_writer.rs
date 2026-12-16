@@ -300,7 +300,10 @@ pub fn create_temporary_file(destination: &Path) -> Result<(PathBuf, File)> {
         let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let mut temporary_name = OsString::from(".");
         temporary_name.push(name);
-        temporary_name.push(format!(".ntoseye.tmp-{}-{sequence}", std::process::id()));
+        temporary_name.push(format!(
+            ".ntoseye.tmp-{}-{sequence}",
+            crate::base::process::process_id()
+        ));
         let temporary = parent.join(temporary_name);
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);

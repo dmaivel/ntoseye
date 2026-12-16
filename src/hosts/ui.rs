@@ -12,6 +12,8 @@ use crate::backend::dbg_backend::{thread_kind, thread_label};
 use crate::base::bytes::before_nul;
 use crate::base::disasm::{AsmKind, AsmToken};
 use crate::base::types::VirtAddr;
+#[cfg(target_os = "wasi")]
+use crate::base::wasi::hostname;
 
 /// Absolute address: bare 16-digit, default foreground. Never format a
 /// `VirtAddr` with `{:#x}` for display; route it through here so the styling
@@ -167,7 +169,7 @@ fn uri_safe(byte: u8) -> bool {
 }
 
 /// The path's bytes, as a URI path.
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "wasi"))]
 fn uri_path(path: &Path) -> &[u8] {
     path.as_os_str().as_encoded_bytes()
 }

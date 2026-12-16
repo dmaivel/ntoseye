@@ -5,6 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[cfg(target_os = "wasi")]
+use crate::base::wasi::SingleInstance;
+#[cfg(not(target_os = "wasi"))]
 use single_instance::SingleInstance;
 
 use crate::arch::Arch;

@@ -99,7 +99,7 @@ impl Render for Job {
   - `Host` acts on the REPL itself (aliases, scripts, logging), and has no SDK form.
 - Arguments after the receiver (`&Session`, `&mut Session`, or `&mut ReplState` for a REPL-only command) are parsed in order by `FromArg` (`src/hosts/repl/args.rs`). `#[arg(...)]` options cover defaults, the current process or thread, switches, the rest of the line, custom parsers (`parse = f`), and display flags (`render`), which go to `Render` and never to the function or to Python.
 - `Render` prints the REPL text through `outln!`. The hosts capture that output. The renderer also gets the `ReplState`, for things that only the REPL keeps, such as completion caches and the selected thread.
-- The macro registers a `CommandSpec` in the `COMMANDS` slice (`src/hosts/repl/command.rs`). `help`, completion, `--dump-command-reference` (and the generated command reference in these docs), MCP and the REPL dispatcher all read that one registry.
+- The macro registers the command's `CommandSpec` with `inventory` (`src/hosts/repl/command.rs`), and `commands()` lists them. `help`, completion, `--dump-command-reference` (and the generated command reference in these docs), MCP and the REPL dispatcher all read that one registry.
 
 ### Usage lines and completion
 

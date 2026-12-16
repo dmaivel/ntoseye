@@ -24,6 +24,10 @@ So can the MCP server, which can load a dump in two ways:
 - Give `--dump` when you start the server: `ntoseye mcp --dump /path/to/MEMORY.DMP`.
 - Start the server with `ntoseye mcp` and no flags, and let the client load a dump later with the `open` tool, with `backend: dump` and `connect` set to the dump path.
 
+## In the browser
+
+[web.ntoseye.com](https://web.ntoseye.com) runs `ntoseye` in the browser, with nothing to install. Open or drop a dump of up to 3 GiB, and type commands as at the `--dump` prompt. The dump stays in the browser: the server only sees which symbol files it asks for, and the browser downloads those from Microsoft's symbol server. Live targets, the Python SDK and the MCP, DAP and GDB servers are not available there.
+
 ## Tagged data and blackboxes
 
 When Windows writes a BSOD dump, it calls the bugcheck callbacks that drivers and the kernel registered, and each can add a block of data to the dump, tagged with a GUID. {command}`.enumtag` lists them, as in WinDbg, with their size, who writes them, and their first bytes:

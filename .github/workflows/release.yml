@@ -243,6 +243,49 @@ jobs:
           path: python/dist/*.whl
           if-no-files-found: error
 
+  # Project-owned: the browser build (web/), as one zip that runs anywhere
+  # with Python 3: the WASI module, the page, and serve.py, which serves the
+  # module beside it. Like the wheels, its artifact name starts with
+  # "artifacts-" so the host job attaches it to the GitHub Release.
+  build-web:
+    needs:
+      - plan
+      - validate-release
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - name: Build the WASI module
+        run: cargo build --locked --release --target wasm32-wasip1 -p ntoseye-web
+      - name: Package ntoseye-web.zip
+        run: |
+          stage="$RUNNER_TEMP/ntoseye-web"
+          mkdir -p "$stage" dist-web
+          cp -r web/www web/serve.py web/README.md LICENSE target/wasm32-wasip1/release/ntoseye_web.wasm "$stage/"
+          (cd "$RUNNER_TEMP" && zip -r -X "$GITHUB_WORKSPACE/dist-web/ntoseye-web.zip" ntoseye-web)
+          unzip -l dist-web/ntoseye-web.zip
+      # Unpack the zip elsewhere and serve it as a user would: the page and
+      # the module must both come back from serve.py's defaults.
+      - name: Smoke-test the zip
+        run: |
+          unzip -q dist-web/ntoseye-web.zip -d "$RUNNER_TEMP/unpacked"
+          python3 -I "$RUNNER_TEMP/unpacked/ntoseye-web/serve.py" --no-cache --port 8765 &
+          server=$!
+          trap 'kill $server' EXIT
+          curl -sf --retry 20 --retry-delay 1 --retry-connrefused -o /dev/null http://127.0.0.1:8765/
+          curl -sf -o /dev/null http://127.0.0.1:8765/worker.js
+          curl -sf http://127.0.0.1:8765/ntoseye_web.wasm | cmp - target/wasm32-wasip1/release/ntoseye_web.wasm
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-web
+          path: dist-web/ntoseye-web.zip
+          if-no-files-found: error
+
   # Build and packages all the platform-specific things
   build-local-artifacts:
     name: build-local-artifacts (${{ join(matrix.targets, ', ') }})
@@ -377,10 +420,11 @@ jobs:
       - build-global-artifacts
       - validate-release
       - build-python-wheels
-    # Only publish a GitHub Release after the binaries, the installers and the
-    # wheels all built: a release always has them, so a skipped build is a
-    # failure, not "nothing to build".
-    if: ${{ always() && needs.plan.result == 'success' && needs.validate-release.result == 'success' && needs.build-python-wheels.result == 'success' && needs.plan.outputs.publishing == 'true' && needs.build-global-artifacts.result == 'success' && needs.build-local-artifacts.result == 'success' }}
+      - build-web
+    # Only publish a GitHub Release after the binaries, the installers, the
+    # wheels and the web zip all built: a release always has them, so a
+    # skipped build is a failure, not "nothing to build".
+    if: ${{ always() && needs.plan.result == 'success' && needs.validate-release.result == 'success' && needs.build-python-wheels.result == 'success' && needs.build-web.result == 'success' && needs.plan.outputs.publishing == 'true' && needs.build-global-artifacts.result == 'success' && needs.build-local-artifacts.result == 'success' }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     runs-on: "ubuntu-22.04"
