@@ -13,7 +13,8 @@ web/
                            with the symbol downloads and progress bars it
                            hands to the page
   serve.py                 serves the page and the module, and proxies /symbols/
-  www/                     the page: a terminal (xterm.js) and the worker
+  www/                     the page: a terminal (xterm.js) and the worker;
+                           vendor/ holds the third-party scripts it loads
 ```
 
 ## Run it
@@ -35,7 +36,7 @@ python3 web/serve.py                       # http://127.0.0.1:8000/
 ```
 
 Open the page and choose a `.dmp` file, or drop one onto the terminal. The
-toolbar buttons run common commands. Any other command can be typed at the
+shortcuts menu runs common commands. Any other command can be typed at the
 prompt.
 
 `serve.py` takes these options:
@@ -48,9 +49,18 @@ prompt.
 | `--cache DIR` | `~/.ntoseye/symbols` | keep proxied files in `DIR` and serve them from there next time |
 | `--no-cache` | | keep no files; every request goes upstream |
 
-The page loads xterm.js and the WASI shim
-([`@bjorn3/browser_wasi_shim`](https://github.com/bjorn3/browser_wasi_shim))
-from jsDelivr, so the browser needs to reach that CDN.
+The page needs nothing from outside `serve.py`: `www/vendor/` holds pinned
+copies of the scripts it runs, each with its license, unchanged from npm
+(through jsDelivr):
+
+| Directory | Package | Files |
+|---|---|---|
+| `xterm/` | `@xterm/xterm@6.0.0` | `lib/xterm.mjs` (as `xterm.js`), `css/xterm.css` |
+| `addon-fit/` | `@xterm/addon-fit@0.11.0` | `lib/addon-fit.mjs` (as `addon-fit.js`) |
+| `browser_wasi_shim/` | [`@bjorn3/browser_wasi_shim@0.4.2`](https://github.com/bjorn3/browser_wasi_shim) | `dist/*.js` |
+
+The ES modules are kept under `.js` names so that any server sends them as
+JavaScript.
 
 ## How it works
 
@@ -67,9 +77,11 @@ native session that fetched the same files.
 **Symbols.** WASI has no sockets. ntoseye sends its downloads through a
 fetcher an embedder installs (`nt::symbols::download::Fetcher`), and the
 module's (`src/fetch.rs`) asks the page for each URL through the
-`ntoseye_host.http_*` imports. The page fetches it and streams the body
-into memory it shares with the worker. The worker blocks on the request in
-short waits, so the module can draw the download's progress between them.
+`ntoseye_host.http_*` imports. The page fetches it and keeps the body as it
+comes, while the worker blocks on the request in short waits, so the module
+can draw the download's progress between them. Once the download is done,
+the worker hands the page a shared buffer of exactly the body's length,
+waits while the page copies the body in, and copies it into the module.
 When ntoseye downloads a batch (every module's image, then every PDB), it
 tells the fetcher the URLs first, and the page starts them all at once; the
 browser runs six at a time against `serve.py`.
@@ -90,11 +102,6 @@ body on as it arrives. Other servers can still be added with
 **Progress bars.** WASI cannot tell indicatif how wide the terminal is, and
 it would assume 79 columns. The module (`src/progress.rs`) draws each bar
 ntoseye shows to a terminal whose width the page reports instead.
-
-**The font.** The page loads its own fixed-width font (JetBrains Mono). A
-browser's fallback for `monospace` is not always fixed-width, and in a
-proportional font xterm.js spaces every letter out to the widest one's
-cell.
 
 **The prompt.** The module is a reactor. It exports `ntoseye_open`,
 `ntoseye_exec` (one line) and `ntoseye_prompt`, and does not read stdin.
@@ -123,5 +130,9 @@ runs its work on that same thread; downloads still overlap, on the page.
 - **Memory is limited.** wasm32 can address 4 GiB at most, and the dump is
   held in memory. Triage and small kernel dumps fit; full memory dumps
   generally do not.
+- **wasm32 is 32-bit.** The dump readers reject a file offset the module
+  cannot address, but the code that reads kernel structures from guest
+  memory assumes a 64-bit `usize` in places, so a corrupt structure may be
+  misread rather than rejected.
 - **Some commands are unavailable.** Commands that start host programs
   (`.shell`) or need a live target report that they cannot run here.

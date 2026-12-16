@@ -3,81 +3,113 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ntoseye (WASI)</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/css/xterm.css">
-  <!-- The terminal's font, served with the page: a browser's own fallback
-       for `monospace` is not always fixed-width, and in a proportional font
-       xterm spaces every letter out to the widest one's cell. -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.3.1/latin-400.css">
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.3.1/latin-700.css">
+  <title>ntoseye</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css">
+  <script>
+    // The toggle's last pick, else the system's theme: set before the first
+    // paint (main.js follows the system's while there is no pick).
+    document.documentElement.dataset.theme = localStorage.getItem("theme")
+      ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  </script>
   <style>
+    /* main.js reads these for the terminal's colors and font. */
     :root {
-      color-scheme: dark;
-      --bg: #0f1115;
-      --panel: #171a21;
-      --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Menlo, Consolas, monospace;
-      --line: #2a2f3a;
-      --text: #d7dae0;
-      --muted: #8b93a3;
-      --accent: #6ea8fe;
+      color-scheme: light;
+      --bg: #ffffff;
+      --text: #2a2a2a;
+      --strong: #000000;
+      --muted: #6e6e6e;
+      --faint: #b2b2b2;
+      --rule: #e2e2e2;
+      --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
     }
-    * { box-sizing: border-box; }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0e0e0e;
+      --text: #c4c4c4;
+      --strong: #f4f4f4;
+      --muted: #868686;
+      --faint: #4e4e4e;
+      --rule: #282828;
+    }
     html, body { height: 100%; margin: 0; }
     body {
+      box-sizing: border-box;
       display: flex;
       flex-direction: column;
+      gap: 1.6em;
+      padding: 2em clamp(1em, 4vw, 3em) 1em;
       background: var(--bg);
       color: var(--text);
-      font: 14px/1.4 system-ui, sans-serif;
+      font: 14px/1.6 var(--mono);
     }
-    header {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px 16px;
-      align-items: center;
-      padding: 10px 14px;
-      background: var(--panel);
-      border-bottom: 1px solid var(--line);
-    }
-    header h1 { margin: 0; font-size: 15px; font-weight: 600; }
-    header h1 span { color: var(--muted); font-weight: 400; }
-    button, label.button {
-      padding: 5px 11px;
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      background: #20242d;
-      color: var(--text);
+    ::selection { background: var(--strong); color: var(--bg); }
+    :focus-visible { outline: 1px solid var(--strong); outline-offset: 3px; }
+    /* One line: the name, a divider and the dump's commands on the left, the
+     * links and the theme toggle on the right, wrapping as one. */
+    header { display: flex; flex-wrap: wrap; align-items: center; column-gap: 3ch; row-gap: 0.6em; }
+    header strong { color: var(--strong); }
+    .divider { width: 1px; height: 1em; background: var(--faint); }
+    .muted { color: var(--muted); }
+    .end { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.6em 3ch; margin-left: auto; white-space: nowrap; }
+    .end a { color: var(--muted); text-decoration: none; }
+    .end a:hover { color: var(--strong); }
+    nav { display: flex; flex-wrap: wrap; column-gap: 3ch; }
+    button, .link {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: var(--strong);
       font: inherit;
       cursor: pointer;
+      text-decoration: underline 1px var(--faint);
+      text-underline-offset: 0.25em;
     }
-    button:hover:not(:disabled), label.button:hover { border-color: var(--accent); }
-    button:disabled { opacity: 0.45; cursor: default; }
-    #commands { display: flex; gap: 6px; }
-    #commands button { font-family: var(--mono); font-size: 13px; }
-    #status { margin-left: auto; color: var(--muted); }
-    #status.busy::before {
-      content: "";
-      display: inline-block;
-      width: 8px;
-      height: 8px;
-      margin-right: 6px;
-      border-radius: 50%;
-      background: var(--accent);
-      animation: pulse 1s infinite alternate;
+    button:hover:not(:disabled), .link:hover { text-decoration-color: currentColor; }
+    /* Greyed out while the module loads, opens a dump or runs a line. */
+    button:disabled, .link:has(input:disabled), summary[aria-disabled="true"] { color: var(--faint); text-decoration: none; cursor: default; }
+    /* Common commands, in a menu: a click runs one at the prompt. */
+    #shortcuts { position: relative; }
+    #shortcuts summary { list-style: none; }
+    #shortcuts summary::-webkit-details-marker { display: none; }
+    #shortcuts summary::after { content: "▾"; display: inline-block; margin-left: 0.5ch; color: var(--muted); }
+    #shortcuts summary[aria-disabled="true"]::after { color: inherit; }
+    #shortcuts .menu {
+      position: absolute;
+      top: calc(100% + 0.6em);
+      left: -1ch;
+      z-index: 2;
+      display: grid;
+      grid-template-columns: max-content max-content;
+      padding: 0.4em 0;
+      border: 1px solid var(--rule);
+      background: var(--bg);
     }
-    @keyframes pulse { to { opacity: 0.2; } }
-    main { position: relative; flex: 1; min-height: 0; padding: 8px 4px 4px 10px; }
+    #shortcuts .menu button {
+      display: grid;
+      grid-template-columns: subgrid;
+      grid-column: 1 / -1;
+      column-gap: 3ch;
+      padding: 0.1em 1ch;
+      text-align: left;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    #shortcuts .menu button:hover, #shortcuts .menu button:focus-visible { outline: none; background: var(--rule); }
+    #theme { margin: -0.25em; padding: 0.25em; color: var(--muted); text-decoration: none; }
+    #theme:hover { color: var(--strong); }
+    #theme svg { display: block; width: 1em; height: 1em; fill: currentColor; }
+    main { position: relative; flex: 1; min-height: 0; padding-top: 1.2em; border-top: 1px solid var(--rule); }
     #terminal { height: 100%; }
     #drop {
       position: absolute;
-      inset: 8px;
+      inset: 0;
       display: none;
       align-items: center;
       justify-content: center;
-      border: 2px dashed var(--accent);
-      border-radius: 10px;
-      background: rgb(15 17 21 / 0.85);
-      font-size: 18px;
+      border: 1px dashed var(--faint);
+      background: color-mix(in srgb, var(--bg) 90%, transparent);
+      color: var(--muted);
       pointer-events: none;
     }
     main.dragging #drop { display: flex; }
@@ -85,19 +117,30 @@
 </head>
 <body>
   <header>
-    <h1>ntoseye <span>WASI</span></h1>
-    <label class="button">Open dump…<input id="file" type="file" accept=".dmp" hidden></label>
-    <div id="commands">
-      <button data-command="!analyze -v" disabled>!analyze -v</button>
-      <button data-command="k" disabled>k</button>
-      <button data-command="lm" disabled>lm</button>
-      <button data-command="vertarget" disabled>vertarget</button>
-    </div>
-    <div id="status">loading…</div>
+    <strong>ntoseye</strong>
+    <span class="divider" aria-hidden="true"></span>
+    <nav>
+      <label class="link">open dump<input id="file" type="file" accept=".dmp" hidden disabled></label>
+      <details id="shortcuts">
+        <summary class="link" aria-disabled="true">shortcuts</summary>
+        <div class="menu">
+          <button data-command="!analyze -v" disabled>!analyze -v<span class="muted">what crashed, and why</span></button>
+          <button data-command="k" disabled>k<span class="muted">the current thread's stack</span></button>
+          <button data-command="lm" disabled>lm<span class="muted">loaded modules</span></button>
+          <button data-command="vertarget" disabled>vertarget<span class="muted">the target's Windows version</span></button>
+        </div>
+      </details>
+    </nav>
+    <span class="end">
+      <!-- A new tab: leaving the page would close the session. -->
+      <a href="https://ntoseye.com" target="_blank" rel="noopener">docs</a>
+      <a href="https://github.com/dmaivel/ntoseye" target="_blank" rel="noopener">github</a>
+      <button id="theme" type="button" title="Toggle theme" aria-label="Toggle light and dark theme"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M8 1.5a6.5 6.5 0 0 1 0 13a6.5 6.5 0 0 1 0-13Zm0 1.5a5 5 0 0 0 0 10Z"/></svg></button>
+    </span>
   </header>
   <main>
     <div id="terminal"></div>
-    <div id="drop">Drop a .dmp file to open it</div>
+    <div id="drop">drop a .dmp file to open it</div>
   </main>
   <script type="module" src="main.js"></script>
 </body>

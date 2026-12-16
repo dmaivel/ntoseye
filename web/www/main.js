@@ -2,31 +2,84 @@
 // worker that runs ntoseye (worker.js). The module has no stdin to block
 // on, so the page edits the line and sends it whole when Enter is pressed.
 
-import { Terminal } from "https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/+esm";
-import { FitAddon } from "https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/+esm";
+import { Terminal } from "./vendor/xterm/xterm.js";
+import { FitAddon } from "./vendor/addon-fit/addon-fit.js";
 
-// xterm sizes its cells from the font when it opens: wait for the page's
-// own (index.html), or it measures a fallback and keeps that size.
-const fontFamily = getComputedStyle(document.documentElement).getPropertyValue("--mono").trim();
-await Promise.all(["13px", "bold 13px"].map((font) => document.fonts.load(`${font} 'JetBrains Mono'`)))
-  .catch(() => {});
+// The page's colors (index.html), light or dark as its `data-theme` is, with
+// an ANSI palette that reads on either background.
+const palettes = {
+  light: {
+    black: "#2a2a2a", red: "#b42318", green: "#1a7f37", yellow: "#9a6700",
+    blue: "#0550ae", magenta: "#8250df", cyan: "#1b7c83", white: "#6e6e6e",
+    brightBlack: "#6e6e6e", brightRed: "#cf222e", brightGreen: "#2da44e", brightYellow: "#bf8700",
+    brightBlue: "#0969da", brightMagenta: "#a475f9", brightCyan: "#3192aa", brightWhite: "#000000",
+  },
+  dark: {
+    black: "#4e4e4e", red: "#ff7b72", green: "#3fb950", yellow: "#d29922",
+    blue: "#58a6ff", magenta: "#bc8cff", cyan: "#39c5cf", white: "#c4c4c4",
+    brightBlack: "#868686", brightRed: "#ffa198", brightGreen: "#56d364", brightYellow: "#e3b341",
+    brightBlue: "#79c0ff", brightMagenta: "#d2a8ff", brightCyan: "#56d4dd", brightWhite: "#f4f4f4",
+  },
+};
+const root = document.documentElement;
+const css = (name) => getComputedStyle(root).getPropertyValue(name).trim();
+
+function theme() {
+  return {
+    ...palettes[root.dataset.theme === "dark" ? "dark" : "light"],
+    background: css("--bg"),
+    foreground: css("--text"),
+    cursor: css("--strong"),
+    cursorAccent: css("--bg"),
+    selectionBackground: css("--strong"),
+    selectionForeground: css("--bg"),
+    scrollbarSliderBackground: css("--faint"),
+    scrollbarSliderHoverBackground: css("--muted"),
+    scrollbarSliderActiveBackground: css("--muted"),
+  };
+}
 
 const term = new Terminal({
   convertEol: true,
   cursorBlink: true,
   scrollback: 20000,
-  fontFamily,
-  fontSize: 13,
-  theme: { background: "#0f1115" },
+  // The system's monospace fonts (index.html): no web font to wait for.
+  fontFamily: css("--mono"),
+  fontSize: 14,
+  // xterm's DOM renderer clips each row to its cell, and DejaVu Sans Mono
+  // (and Menlo, drawn from it) puts `_` a pixel below the font's descent:
+  // at 1.0 the underscores in `module!__symbol` vanish.
+  lineHeight: 1.2,
+  theme: theme(),
 });
+
+function setTheme(name) {
+  root.dataset.theme = name;
+  term.options.theme = theme();
+}
+
+// The toggle's pick holds from then on (index.html applies it before the
+// first paint); until there is one, the theme follows the system's.
+document.getElementById("theme").addEventListener("click", () => {
+  const next = root.dataset.theme === "dark" ? "light" : "dark";
+  localStorage.setItem("theme", next);
+  setTheme(next);
+  term.focus();
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", ({ matches }) => {
+  if (!localStorage.getItem("theme")) setTheme(matches ? "dark" : "light");
+});
+
 const fit = new FitAddon();
 term.loadAddon(fit);
 term.open(document.getElementById("terminal"));
 fit.fit();
 new ResizeObserver(() => fit.fit()).observe(document.getElementById("terminal"));
 
-const status = document.getElementById("status");
-const commandButtons = [...document.querySelectorAll("#commands button")];
+const fileInput = document.getElementById("file");
+const shortcuts = document.getElementById("shortcuts");
+const shortcutsSummary = shortcuts.querySelector("summary");
+const commandButtons = [...shortcuts.querySelectorAll("button")];
 const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
 // The module sizes its progress bars to the terminal: tell it the width
 // (it hears of a change between commands, not during one).
@@ -43,11 +96,15 @@ let historyIndex = 0;
 // While the worker runs a line (or opens a dump), typing is not echoed.
 let busy = true;
 
-function setBusy(value, text) {
+// Everything that starts work (opening a dump, the shortcuts) is greyed
+// out while the module loads, opens a dump or runs a line.
+function setBusy(value) {
   busy = value;
-  status.textContent = text;
-  status.classList.toggle("busy", value);
-  for (const button of commandButtons) button.disabled = value || !prompt;
+  fileInput.disabled = value;
+  const idle = !value && prompt;
+  for (const button of commandButtons) button.disabled = !idle;
+  shortcutsSummary.setAttribute("aria-disabled", String(!idle));
+  if (!idle) shortcuts.open = false;
 }
 
 // Redraw the prompt and line, with the cursor where it belongs.
@@ -61,7 +118,7 @@ function showPrompt(text) {
   prompt = text;
   line = "";
   cursor = 0;
-  setBusy(false, "ready");
+  setBusy(false);
   redraw();
 }
 
@@ -80,7 +137,7 @@ function submit() {
   historyIndex = history.length;
   line = "";
   cursor = 0;
-  setBusy(true, `running ${command.trim() || "(empty line)"}`);
+  setBusy(true);
   worker.postMessage({ type: "exec", line: command });
 }
 
@@ -152,9 +209,7 @@ term.onData((data) => {
 worker.onmessage = ({ data }) => {
   switch (data.type) {
     case "ready":
-      setBusy(false, "open a dump to start");
-      term.writeln("ntoseye, built for WASI. Open a .dmp file (or drop one here) to start.");
-      term.writeln("Symbols come from this server's /symbols/, which proxies Microsoft's symbol server.");
+      setBusy(false);
       break;
     case "out":
       term.write(data.data);
@@ -164,73 +219,96 @@ worker.onmessage = ({ data }) => {
       break;
     case "closed":
       prompt = "";
-      setBusy(false, "no session; open a dump");
+      setBusy(false);
       break;
     case "fetch":
       fetchFor(data);
       break;
-    case "abort":
-      downloads.get(data.handle)?.abort();
+    case "body":
+      deliver(data);
       break;
+    case "release": {
+      // Stops the download if it still runs, and drops its body.
+      downloads.get(data.handle)?.abort.abort();
+      downloads.delete(data.handle);
+      break;
+    }
     case "fatal":
-      prompt = "";
-      term.writeln(`\r\n\x1b[31m${data.message}\x1b[0m`);
-      term.writeln("The module stopped; reload the page to start again.");
-      setBusy(true, "stopped");
-      status.classList.remove("busy");
+      stop(data.message);
       break;
   }
 };
 
-// The downloads the worker asked for (web/www/worker.js, http_start) and
-// waits on, by handle, to stop one it no longer wants.
+// A worker that fails to load (worker.js, or the WASI shim it imports)
+// posts nothing; this is the only word of it the page gets.
+worker.onerror = (event) => {
+  stop(event.message || "could not start the worker: worker.js or the WASI shim it imports failed to load");
+};
+
+function stop(message) {
+  prompt = "";
+  term.writeln(`\r\n\x1b[31m${message}\x1b[0m`);
+  term.writeln("The module stopped; reload the page to start again.");
+  setBusy(true);
+}
+
+// The downloads the worker asked for (web/www/worker.js, http_start), by
+// handle: each one's body, kept here until the worker takes it, and what
+// stops it.
 const downloads = new Map();
 
-// Stream `url`'s body into the shared `body` buffer, keeping `control`'s
-// counts current for the progress bar, and wake the worker when it is done.
-async function fetchFor({ handle, url, control, body, finished }) {
-  const state = new Int32Array(control, 0, 2); // [done, status]
-  const counts = new BigInt64Array(control, 8, 2); // [received, total or -1]
-  const abort = new AbortController();
-  downloads.set(handle, abort);
+// Fetch `url`, keeping its body and `control`'s counts current for the
+// progress bar, and wake the worker when it is done.
+async function fetchFor({ handle, url, control, finished }) {
+  const state = new Int32Array(control, 0, 3); // [done, status, delivered]
+  const counts = new BigInt64Array(control, 16, 2); // [received, total or -1]
+  const download = { state, abort: new AbortController(), chunks: [] };
+  downloads.set(handle, download);
   let result = 1; // no response
   try {
-    const response = await fetch(url, { signal: abort.signal });
+    const response = await fetch(url, { signal: download.abort.signal });
     result = response.status;
     if (response.ok) {
       const length = Number(response.headers.get("Content-Length"));
-      if (length > 0) {
-        body.grow(length);
-        Atomics.store(counts, 1, BigInt(length));
-      }
+      if (length > 0) Atomics.store(counts, 1, BigInt(length));
       let received = 0;
       for (const reader = response.body.getReader(); ; ) {
         const { done, value } = await reader.read();
         if (done) break;
-        if (received + value.length > body.byteLength) {
-          body.grow(Math.min(body.maxByteLength, Math.max(received + value.length, 2 * body.byteLength)));
-        }
-        new Uint8Array(body).set(value, received);
+        download.chunks.push(value);
         received += value.length;
         Atomics.store(counts, 0, BigInt(received));
       }
-      // A body shorter than its length was cut off. (Without one, the buffer
-      // grew past the end; the worker copies only what was received.)
+      // A body shorter than its length was cut off.
       if (length > 0 && received !== length) result = 1;
     }
   } catch {
-    result = 1; // no response, a cut-off body, one too large, or stopped
+    result = 1; // no response, a cut-off body, or stopped
   }
-  downloads.delete(handle);
   Atomics.store(state, 1, result);
   Atomics.store(state, 0, 1);
   Atomics.add(finished, 0, 1);
   Atomics.notify(finished, 0);
 }
 
+// Copy a finished download's body into `body`, the buffer of its length
+// the worker made for it (http_body), and wake the worker waiting on it.
+function deliver({ handle, body }) {
+  const { state, chunks } = downloads.get(handle);
+  const into = new Uint8Array(body);
+  let at = 0;
+  for (const chunk of chunks) {
+    if (at >= into.length) break;
+    into.set(chunk.subarray(0, into.length - at), at);
+    at += chunk.length;
+  }
+  Atomics.store(state, 2, 1);
+  Atomics.notify(state, 2);
+}
+
 async function open(file) {
   if (busy) return;
-  setBusy(true, `opening ${file.name}`);
+  setBusy(true);
   prompt = "";
   term.write(`\r\n\x1b[2mopening ${file.name} (${(file.size / 1048576).toFixed(1)} MiB); `);
   term.write("the first open downloads the symbols the dump needs\x1b[0m\r\n");
@@ -239,12 +317,26 @@ async function open(file) {
   worker.postMessage({ type: "open", name, bytes }, [bytes]);
 }
 
-document.getElementById("file").addEventListener("change", (event) => {
+fileInput.addEventListener("change", (event) => {
   const [file] = event.target.files;
   if (file) open(file);
   event.target.value = "";
 });
 
+// The shortcuts open only while a command can run, and close once one
+// runs, on a click elsewhere, or on Escape.
+shortcutsSummary.addEventListener("click", (event) => {
+  if (shortcutsSummary.getAttribute("aria-disabled") === "true") event.preventDefault();
+});
+document.addEventListener("click", (event) => {
+  if (shortcuts.open && !shortcuts.contains(event.target)) shortcuts.open = false;
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && shortcuts.open) {
+    shortcuts.open = false;
+    term.focus();
+  }
+});
 for (const button of commandButtons) {
   button.addEventListener("click", () => {
     run(button.dataset.command);

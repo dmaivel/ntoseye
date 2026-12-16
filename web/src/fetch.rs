@@ -73,8 +73,13 @@ impl Request {
     }
 
     fn body(&self, len: u64) -> Result<Vec<u8>> {
-        let len = usize::try_from(len).map_err(|_| Error::DebugInfo("body too large".into()))?;
-        let mut body = vec![0u8; len];
+        // A body the module's memory cannot hold fails its download, rather
+        // than the allocation aborting the module.
+        let too_large = || Error::DebugInfo(format!("a {len}-byte body does not fit in memory"));
+        let len = usize::try_from(len).map_err(|_| too_large())?;
+        let mut body = Vec::new();
+        body.try_reserve_exact(len).map_err(|_| too_large())?;
+        body.resize(len, 0);
         // SAFETY: `body` is writable for the `len` bytes the page copies.
         unsafe { http_body(self.0, body.as_mut_ptr(), body.len()) };
         Ok(body)

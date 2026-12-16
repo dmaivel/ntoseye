@@ -58,8 +58,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", self.cache_control)
         # Cross-origin isolation, which the page needs for shared memory:
         # the worker waits on the page's download of a symbol file in short
-        # steps, to show its progress. (The CDN the page loads its scripts
-        # and font from allows embedding them.)
+        # steps, to show its progress.
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         super().end_headers()

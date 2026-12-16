@@ -7,9 +7,10 @@
 //               {type: "resize", cols}       the terminal's width
 // Messages out: {type: "ready"} | {type: "out", data} | {type: "prompt", text}
 //               {type: "closed"} | {type: "fatal", message}
-//               {type: "fetch", handle, url, control, body, finished}
-//               {type: "abort", handle}  the symbol downloads the page makes
-//               for the module (main.js, fetchFor) while this thread waits
+//               {type: "fetch", handle, url, control, finished}
+//               {type: "body", handle, body} | {type: "release", handle}
+//                 the symbol downloads the page makes for the module
+//                 (main.js, fetchFor) while this thread waits
 
 import {
   ConsoleStdout,
@@ -18,7 +19,7 @@ import {
   OpenFile,
   PreopenDirectory,
   WASI,
-} from "https://cdn.jsdelivr.net/npm/@bjorn3/browser_wasi_shim@0.4.2/dist/index.js";
+} from "./vendor/browser_wasi_shim/index.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -51,15 +52,17 @@ const view = () => new DataView(instance.exports.memory.buffer);
 let columns = 80;
 
 // The module's requests (web/src/fetch.rs), by handle. With cross-origin
-// isolation the page fetches each one, streaming its body into shared
-// memory, and this thread blocks on them in short waits; without it, each
+// isolation the page fetches each one and keeps its body until the module
+// takes it, and this thread blocks on them in short waits; without it, each
 // is one synchronous request, made when the module first asks about it.
 const requests = new Map();
 let nextHandle = 1;
 // Bumped by the page each time a request finishes, for http_wait.
 const finished = self.crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
-// The largest body the page may deliver (each shared buffer's reserved size).
-const MAX_BODY = 2 ** 31;
+
+// wasm32 passes pointers and lengths as i32, which JS reads as signed: one
+// at or past 2 GiB would come out negative.
+const u32 = (value) => value >>> 0;
 
 // ntoseye_host: the imports the module declares for what WASI lacks.
 // ntoseye's symbol path defaults to "/symbols", which serve.py proxies to
@@ -68,19 +71,18 @@ const host = {
   // The terminal's width, for progress bars (web/src/progress.rs).
   term_columns: () => columns,
   http_start(urlPtr, urlLen) {
-    const url = decoder.decode(memory().subarray(urlPtr, urlPtr + urlLen));
+    const start = u32(urlPtr);
+    const url = decoder.decode(memory().subarray(start, start + u32(urlLen)));
     const handle = nextHandle++;
     if (finished) {
-      const control = new SharedArrayBuffer(24);
-      const body = new SharedArrayBuffer(0, { maxByteLength: MAX_BODY });
+      const control = new SharedArrayBuffer(32);
       const request = {
-        state: new Int32Array(control, 0, 2), // [done, status]
-        counts: new BigInt64Array(control, 8, 2), // [received, total or -1]
-        body,
+        state: new Int32Array(control, 0, 3), // [done, status, delivered]
+        counts: new BigInt64Array(control, 16, 2), // [received, total or -1]
       };
       Atomics.store(request.counts, 1, -1n);
       requests.set(handle, request);
-      postMessage({ type: "fetch", handle, url, control, body, finished });
+      postMessage({ type: "fetch", handle, url, control, finished });
     } else {
       requests.set(handle, { url });
     }
@@ -100,8 +102,9 @@ const host = {
       received = Atomics.load(request.counts, 0);
       total = Atomics.load(request.counts, 1);
     }
-    view().setBigUint64(countsPtr, BigInt(received), true);
-    view().setBigUint64(countsPtr + 8, total < 0 ? 2n ** 64n - 1n : BigInt(total), true);
+    const counts = u32(countsPtr);
+    view().setBigUint64(counts, BigInt(received), true);
+    view().setBigUint64(counts + 8, total < 0 ? 2n ** 64n - 1n : BigInt(total), true);
     return done ? status || 1 : 0;
   },
   http_wait(ms) {
@@ -109,13 +112,20 @@ const host = {
   },
   http_body(handle, dst, len) {
     const request = requests.get(handle);
-    const bytes = request.result?.bytes ?? new Uint8Array(request.body);
-    memory().set(bytes.subarray(0, len), dst);
+    let bytes = request.result?.bytes;
+    if (!bytes) {
+      // The page holds the body: hand it a buffer of exactly its length to
+      // copy it into, and wait until it has.
+      const body = new SharedArrayBuffer(u32(len));
+      postMessage({ type: "body", handle, body });
+      while (Atomics.load(request.state, 2) === 0) Atomics.wait(request.state, 2, 0);
+      bytes = new Uint8Array(body);
+    }
+    memory().set(bytes.subarray(0, u32(len)), u32(dst));
   },
   http_release(handle) {
-    const request = requests.get(handle);
     requests.delete(handle);
-    if (finished && !Atomics.load(request.state, 0)) postMessage({ type: "abort", handle });
+    if (finished) postMessage({ type: "release", handle });
   },
 };
 
@@ -135,7 +145,7 @@ function syncGet(url) {
 // Call `fn(ptr, len)` with `text` copied into the module's memory.
 function withString(fn, text) {
   const bytes = encoder.encode(text);
-  const ptr = instance.exports.ntoseye_alloc(bytes.length);
+  const ptr = u32(instance.exports.ntoseye_alloc(bytes.length));
   memory().set(bytes, ptr);
   try {
     return fn(ptr, bytes.length);
@@ -145,9 +155,9 @@ function withString(fn, text) {
 }
 
 function prompt() {
-  const lenPtr = instance.exports.ntoseye_alloc(4);
+  const lenPtr = u32(instance.exports.ntoseye_alloc(4));
   try {
-    const ptr = instance.exports.ntoseye_prompt(lenPtr);
+    const ptr = u32(instance.exports.ntoseye_prompt(lenPtr));
     const len = view().getUint32(lenPtr, true);
     return decoder.decode(memory().slice(ptr, ptr + len));
   } finally {
@@ -163,7 +173,11 @@ function guarded(fn) {
     fn();
   } catch (error) {
     instance = undefined;
-    postMessage({ type: "fatal", message: String(error?.stack ?? error) });
+    // Only V8's `stack` starts with the error itself; JSC's and
+    // SpiderMonkey's hold the frames alone.
+    const stack = error?.stack ?? "";
+    const message = String(error);
+    postMessage({ type: "fatal", message: stack.startsWith(message) ? stack : `${message}\n${stack}` });
   }
 }
 
