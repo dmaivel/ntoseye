@@ -6,17 +6,20 @@ import { Terminal } from "./vendor/xterm/xterm.js";
 import { FitAddon } from "./vendor/addon-fit/addon-fit.js";
 
 // The page's colors (index.html), light or dark as its `data-theme` is, with
-// an ANSI palette that reads on either background.
+// an ANSI palette that reads on either background. ntoseye uses black only
+// as the stop banner's plate and white only as its BREAK badge's text on red
+// (ui::plate, ui::badge): black is a band just off the background, and white
+// whichever of light or dark reads on that theme's red.
 const palettes = {
   light: {
-    black: "#2a2a2a", red: "#b42318", green: "#1a7f37", yellow: "#9a6700",
-    blue: "#0550ae", magenta: "#8250df", cyan: "#1b7c83", white: "#6e6e6e",
+    black: "#ededed", red: "#b42318", green: "#1a7f37", yellow: "#9a6700",
+    blue: "#0550ae", magenta: "#8250df", cyan: "#1b7c83", white: "#ffffff",
     brightBlack: "#6e6e6e", brightRed: "#cf222e", brightGreen: "#2da44e", brightYellow: "#bf8700",
     brightBlue: "#0969da", brightMagenta: "#a475f9", brightCyan: "#3192aa", brightWhite: "#000000",
   },
   dark: {
-    black: "#4e4e4e", red: "#ff7b72", green: "#3fb950", yellow: "#d29922",
-    blue: "#58a6ff", magenta: "#bc8cff", cyan: "#39c5cf", white: "#c4c4c4",
+    black: "#262626", red: "#ff7b72", green: "#3fb950", yellow: "#d29922",
+    blue: "#58a6ff", magenta: "#bc8cff", cyan: "#39c5cf", white: "#0e0e0e",
     brightBlack: "#868686", brightRed: "#ffa198", brightGreen: "#56d364", brightYellow: "#e3b341",
     brightBlue: "#79c0ff", brightMagenta: "#d2a8ff", brightCyan: "#56d4dd", brightWhite: "#f4f4f4",
   },
