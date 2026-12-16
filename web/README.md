@@ -58,7 +58,7 @@ On WASI the default symbol server is `/symbols`, on the page's own origin: Micro
 
 **Shared memory.** Waiting on downloads and Ctrl+C both need a `SharedArrayBuffer`, which browsers give only to cross-origin-isolated pages; `serve.py` sends the `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers for that. Served without them, downloads fall back to one synchronous `XMLHttpRequest` at a time with no progress, and Ctrl+C only clears the line being edited.
 
-**The prompt.** The module is a reactor: it exports `ntoseye_open`, `ntoseye_exec`, `ntoseye_prompt` and `ntoseye_complete`, and never reads stdin. The page runs its constructors once before any other export, through `_initialize` (which rustc 1.100 and later link in) or `ntoseye_init` (older rustc). The page edits the line itself, and Tab uses ntoseye's own completer.
+**The prompt.** The module is a reactor: it exports `ntoseye_open`, `ntoseye_exec`, `ntoseye_prompt`, `ntoseye_complete` and `ntoseye_version`, and never reads stdin. The page runs its constructors once before any other export, through `_initialize` (which rustc 1.100 and later link in) or `ntoseye_init` (older rustc). The page edits the line itself, and Tab uses ntoseye's own completer.
 
 **Threads.** WASI has none. Everything runs on the worker's thread, symbols a native session would fetch in the background are fetched before the command returns, and rayon runs its work serially; downloads still overlap, in the page.
 
