@@ -48,6 +48,7 @@ prompt.
 | `--upstream` | `https://msdl.microsoft.com/download/symbols` | the symbol server to proxy |
 | `--cache DIR` | `~/.ntoseye/symbols` | keep proxied files in `DIR` and serve them from there next time |
 | `--no-cache` | | keep no files; every request goes upstream |
+| `--redirect` | | send the browser to the upstream's storage for each file instead of relaying it |
 
 The page needs nothing from outside `serve.py`: `www/vendor/` holds pinned
 copies of the scripts it runs, each with its license, unchanged from npm
@@ -93,11 +94,17 @@ falls back to one synchronous `XMLHttpRequest` per download: one at a
 time, with no progress until each is done.
 
 On WASI, ntoseye's default symbol server is the relative path `/symbols`,
-so every request goes to the page's own origin and CORS never applies.
-`serve.py` forwards each `/symbols/<file>/<key>/<file>` request to
-Microsoft's server, follows the redirect to its storage, and passes the
-body on as it arrives. Other servers can still be added with
-`NTOSEYE_PDB_SERVERS`, but only same-origin ones work from a page.
+so every request goes to the page's own origin. Microsoft's server answers
+each file with a redirect to its storage that lacks the CORS header a
+browser needs, so a page cannot fetch from it directly. By default
+`serve.py` forwards each `/symbols/<file>/<key>/<file>` request to it,
+follows the redirect, and passes the body on as it arrives. With
+`--redirect` it passes the redirect itself on instead: the storage sends
+`Access-Control-Allow-Origin: *`, so the browser downloads the file from
+there and no bytes go through `serve.py`, which suits a server many people
+use. A file still in the cache is served from it either way, and a file the
+upstream serves without a redirect is relayed. Other servers can still be
+added with `NTOSEYE_PDB_SERVERS`, but only same-origin ones work from a page.
 
 **Progress bars.** WASI cannot tell indicatif how wide the terminal is, and
 it would assume 79 columns. The module (`src/progress.rs`) draws each bar

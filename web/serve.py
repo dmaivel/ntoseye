@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
-"""Serve the browser example: the page in www/, the WASI module, and a
-proxy at /symbols/ to Microsoft's symbol server.
+"""Serve the browser example: the page in www/, the WASI module, and
+/symbols/, which reaches Microsoft's symbol server for the page.
 
 The module fetches symbols from the page's own origin (its default symbol
-server is "/symbols"), so the browser makes no cross-origin request and
-needs no CORS. This server forwards each request upstream, follows the
-redirect to the server's storage, and returns the file. Each file it
-fetches is kept in ~/.ntoseye/symbols, the store native ntoseye downloads
-into, with the same <file>/<key>/<file> layout: a file either one fetched
-is served from disk, and survives page reloads and server restarts.
+server is "/symbols"): Microsoft's server redirects every file to its
+storage without the CORS header a browser needs, so the page cannot ask it
+directly. By default this server forwards each request upstream, follows
+the redirect, and returns the file. Each file it fetches is kept in
+~/.ntoseye/symbols, the store native ntoseye downloads into, with the same
+<file>/<key>/<file> layout: a file either one fetched is served from disk,
+and survives page reloads and server restarts.
+
+With --redirect it passes the upstream's redirect on instead: the storage
+serves its files to any origin, so the browser downloads each one from
+there, and none of its bytes pass through this server.
 
     cargo build --release --target wasm32-wasip1 -p ntoseye-web
     python3 web/serve.py            # then open http://127.0.0.1:8000/
@@ -26,6 +31,7 @@ import shutil
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -42,6 +48,17 @@ CHUNK = 1 << 16
 # A symbol server's file never changes: its path names the build it is for.
 # The browser may keep it, which also spares the next page load the fetch.
 IMMUTABLE = "public, max-age=31536000, immutable"
+REDIRECTS = {301, 302, 303, 307, 308}
+
+
+class KeepRedirect(urllib.request.HTTPRedirectHandler):
+    """Leave a redirect to the caller, as an HTTPError, instead of following it."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+NO_FOLLOW = urllib.request.build_opener(KeepRedirect)
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -107,9 +124,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         request = urllib.request.Request(
             url, headers={"User-Agent": "Microsoft-Symbol-Server/10.0.0.0"}
         )
+        open_upstream = NO_FOLLOW.open if self.config.redirect else urllib.request.urlopen
         try:
-            upstream = urllib.request.urlopen(request, timeout=self.config.timeout)
+            upstream = open_upstream(request, timeout=self.config.timeout)
         except urllib.error.HTTPError as error:
+            with error:
+                location = error.headers.get("Location")
+            if error.code in REDIRECTS and location:
+                self.redirect_symbol(relative, urllib.parse.urljoin(url, location))
+                return
             # 404 is the common answer: the server has no such file.
             if error.code == 404:
                 self.config.missing.add(relative)
@@ -127,6 +150,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 size = self.relay_streaming(upstream, int(length), relative)
         if size is not None:
             self.log_message("symbol %s (%d bytes)", relative, size)
+
+    def redirect_symbol(self, relative: str, location: str) -> None:
+        """Send the browser where the upstream sent this server. The location
+        is signed and expires, so the browser must not keep the redirect."""
+        self.cache_control = "no-store"
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        self.log_message("symbol %s redirected to %s", relative, urllib.parse.urlsplit(location).netloc)
 
     def relay_streaming(self, upstream, length: int, relative: str) -> int | None:
         """Pass the upstream's body on as it comes, so the page can show the
@@ -259,6 +292,11 @@ def main() -> int:
     parser.add_argument(
         "--timeout", type=float, default=60, help="seconds to wait for the upstream (60)"
     )
+    parser.add_argument(
+        "--redirect",
+        action="store_true",
+        help="pass the upstream's redirect to the browser instead of relaying the file",
+    )
     config = parser.parse_args()
     config.upstream = config.upstream.rstrip("/")
     # Paths the upstream answered 404 for, while this server runs.
@@ -271,6 +309,8 @@ def main() -> int:
         lambda *args, **kwargs: Handler(*args, config=config, **kwargs),
     )
     print(f"serving http://{config.bind}:{config.port}/ (symbols from {config.upstream})")
+    if config.redirect:
+        print("redirecting the browser to the upstream's storage for each file")
     if config.cache is not None:
         print(f"caching symbols in {config.cache}")
     try:
