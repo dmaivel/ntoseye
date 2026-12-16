@@ -30,7 +30,7 @@ Open a `.dmp` file, or drop one onto the terminal. Tab completes, and Ctrl+C sto
 | Option | Default | Meaning |
 |---|---|---|
 | `--port`, `--bind` | `8000`, `127.0.0.1` | where to listen |
-| `--wasm` | `target/wasm32-wasip1/release/ntoseye_web.wasm`; in `ntoseye-web.zip`, only `ntoseye_web.wasm` beside `serve.py` | the module to serve |
+| `--wasm` | `ntoseye_web.wasm` beside `serve.py` (as in `ntoseye-web.zip`), else `target/wasm32-wasip1/release/ntoseye_web.wasm` | the module to serve |
 | `--upstream` | `https://msdl.microsoft.com/download/symbols` | the symbol server behind `/symbols/` |
 | `--cache DIR` | `~/.ntoseye/symbols` | keep fetched files in `DIR` and serve them from there next time |
 | `--no-cache` | | keep no files |

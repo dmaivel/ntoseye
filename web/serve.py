@@ -36,7 +36,11 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DEFAULT_WASM = HERE.parent / "target" / "wasm32-wasip1" / "release" / "ntoseye_web.wasm"
+# The module: beside this script in ntoseye-web.zip, else where cargo builds
+# it in a checkout.
+DEFAULT_WASM = HERE / "ntoseye_web.wasm"
+if not DEFAULT_WASM.is_file():
+    DEFAULT_WASM = HERE.parent / "target" / "wasm32-wasip1" / "release" / "ntoseye_web.wasm"
 DEFAULT_UPSTREAM = "https://msdl.microsoft.com/download/symbols"
 # Native ntoseye's symbol store (src/nt/symbols/cache.rs).
 DEFAULT_CACHE = Path.home() / ".ntoseye" / "symbols"
@@ -84,7 +88,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/ntoseye_web.wasm":
             if not self.config.wasm.is_file():
-                self.send_error(404, "ntoseye_web.wasm is not built; see web/README.md")
+                self.send_error(404, "ntoseye_web.wasm is not built; see README.md beside serve.py")
                 return
             self.send_file(self.config.wasm, "application/wasm")
         elif path.startswith("/symbols/"):
@@ -302,7 +306,7 @@ def main() -> int:
     # Paths the upstream answered 404 for, while this server runs.
     config.missing = set()
     if not config.wasm.is_file():
-        print(f"warning: {config.wasm} does not exist yet; see web/README.md", file=sys.stderr)
+        print(f"warning: {config.wasm} does not exist yet; see README.md beside serve.py", file=sys.stderr)
 
     server = http.server.ThreadingHTTPServer(
         (config.bind, config.port),
