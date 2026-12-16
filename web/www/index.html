@@ -49,6 +49,9 @@
      * links and the theme toggle on the right, wrapping as one. */
     header { display: flex; flex-wrap: wrap; align-items: center; column-gap: 3ch; row-gap: 0.6em; }
     header strong { color: var(--strong); }
+    /* Filled in once the module is ready; the width it keeps meanwhile stops
+     * the row from moving then. */
+    #version { display: inline-block; min-width: 7ch; margin-left: 1ch; }
     .divider { width: 1px; height: 1em; background: var(--faint); }
     .muted { color: var(--muted); }
     .end { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 0.6em 3ch; margin-left: auto; white-space: nowrap; }
@@ -137,7 +140,7 @@
 </head>
 <body>
   <header>
-    <strong>ntoseye</strong>
+    <span><strong>ntoseye</strong><span id="version" class="muted"></span></span>
     <span class="divider" aria-hidden="true"></span>
     <nav>
       <label class="link">open dump<input id="file" type="file" accept=".dmp" hidden></label>

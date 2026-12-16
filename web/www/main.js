@@ -350,6 +350,7 @@ worker.onmessage = ({ data }) => {
   switch (data.type) {
     case "ready":
       interrupt = data.interrupt;
+      document.getElementById("version").textContent = `v${data.version}`;
       loading = false;
       setBusy(false);
       if (pending) {

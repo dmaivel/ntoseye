@@ -134,6 +134,20 @@ pub unsafe extern "C" fn ntoseye_prompt(len: *mut usize) -> *const u8 {
     unsafe { reply(prompt.unwrap_or_default(), len) }
 }
 
+/// ntoseye's version (the workspace's, which this crate shares), UTF-8, its
+/// length stored at `len`; valid for as long as the module runs.
+///
+/// # Safety
+///
+/// `len` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ntoseye_version(len: *mut usize) -> *const u8 {
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+    // SAFETY: as the caller promises.
+    unsafe { *len = VERSION.len() };
+    VERSION.as_ptr()
+}
+
 /// The completions for the word that ends at byte `cursor` of `line`, one
 /// per line as `start\tend\tappend\tvalue\tdescription`: the byte range of
 /// `line` the value replaces, and `1` in `append` when a space follows it.

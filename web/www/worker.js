@@ -248,7 +248,7 @@ try {
   // rustc 1.100 and later link in, or, before that, `ntoseye_init`.
   wasi.initialize(instance);
   if (!instance.exports._initialize) instance.exports.ntoseye_init();
-  postMessage({ type: "ready", interrupt });
+  postMessage({ type: "ready", interrupt, version: reply((lenPtr) => instance.exports.ntoseye_version(lenPtr)) });
 } catch (error) {
   postMessage({ type: "fatal", message: `could not load ntoseye_web.wasm: ${error}` });
 }
