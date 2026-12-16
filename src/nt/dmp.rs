@@ -369,12 +369,13 @@ impl MemoryOps<PhysAddr> for DmpMem {
                 .ok_or_else(|| self.bad_address_error(cur_addr))?;
             let chunk = available.min(buf.len() - offset);
 
-            let start = file_offset as usize;
-            let end = start + chunk;
-            if end > self.mmap.len() {
-                return Err(self.bad_address_error(cur_addr));
-            }
-            buf[offset..offset + chunk].copy_from_slice(&self.mmap[start..end]);
+            // A 32-bit host cannot address an offset past 4 GiB, which a
+            // corrupt header can name: that is out of the dump, not wrapped.
+            let bytes = usize::try_from(file_offset)
+                .ok()
+                .and_then(|start| self.mmap.get(start..start.checked_add(chunk)?))
+                .ok_or_else(|| self.bad_address_error(cur_addr))?;
+            buf[offset..offset + chunk].copy_from_slice(bytes);
             offset += chunk;
         }
         Ok(())
