@@ -26,11 +26,18 @@ unsafe extern "C" {
     fn __wasm_call_ctors();
 }
 
-/// The reactor's initializer: runs the constructors (the command registry's
-/// `inventory` submissions) once. Defining it is also what keeps the linker
-/// from wrapping every export in a constructor and destructor run of its own.
+/// Runs the constructors (the command registry's `inventory` submissions),
+/// for a module that exports no `_initialize`; the page calls it once, before
+/// any other export, and only then. Referring to `__wasm_call_ctors` is also
+/// what keeps the linker from wrapping every export in a constructor and
+/// destructor run of its own.
+///
+/// It is not `_initialize` itself: from 1.100, rustc links wasi-libc's
+/// `crt1-reactor.o` into a cdylib, which defines `_initialize` (running the
+/// constructors), and a second definition fails the link. Before 1.100
+/// nothing defines it, and the page calls this instead.
 #[unsafe(no_mangle)]
-pub extern "C" fn _initialize() {
+pub extern "C" fn ntoseye_init() {
     // SAFETY: the linker's constructor list, run once, before any export.
     unsafe { __wasm_call_ctors() }
 }

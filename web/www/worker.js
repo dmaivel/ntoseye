@@ -135,7 +135,10 @@ try {
     wasi_snapshot_preview1: wasi.wasiImport,
     ntoseye_host: host,
   });
+  // Runs the constructors exactly once: through the `_initialize` that
+  // rustc 1.100 and later link in, or, before that, `ntoseye_init`.
   wasi.initialize(instance);
+  if (!instance.exports._initialize) instance.exports.ntoseye_init();
   postMessage({ type: "ready" });
 } catch (error) {
   postMessage({ type: "fatal", message: `could not load ntoseye_web.wasm: ${error}` });

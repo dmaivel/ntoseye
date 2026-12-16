@@ -61,7 +61,10 @@ and follows the redirect to its storage. Other servers can still be added
 with `NTOSEYE_PDB_SERVERS`, but only same-origin ones work from a page.
 
 **The prompt.** The module is a reactor. It exports `ntoseye_open`,
-`ntoseye_exec` (one line) and `ntoseye_prompt`, and does not read stdin. The
+`ntoseye_exec` (one line) and `ntoseye_prompt`, and does not read stdin.
+Before any of them, the page runs the constructors once: with `_initialize`,
+which rustc 1.100 and later link in from wasi-libc, or with `ntoseye_init`
+when the module has no `_initialize` (older rustc). The
 page edits the line itself (history, cursor keys, Ctrl+A/E/U/K/L) and sends
 the line when you press Enter. Command output goes to stdout. The shim
 reports stdout as a character device, so ntoseye colors its output as it
