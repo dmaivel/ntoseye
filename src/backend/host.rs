@@ -1239,51 +1239,7 @@ mod platform {
     }
 }
 
-/// WASI: a sandbox with no other process to read a VM's RAM from. The
-/// handle never exists; the live memory backend reports that it found no VM.
 #[cfg(target_os = "wasi")]
-mod platform {
-    use crate::base::error::{Error, Result};
-    use crate::base::memory::MemoryOps;
-    use crate::base::types::PhysAddr;
-
-    pub enum VmHandle {}
-
-    impl VmHandle {
-        pub fn new() -> Result<Self> {
-            Err(Error::VmNotFound)
-        }
-
-        pub fn guest_debug_aborts_vm(&self) -> bool {
-            match *self {}
-        }
-
-        pub fn describe(&self) -> String {
-            match *self {}
-        }
-
-        pub fn ram_base(&self) -> u64 {
-            match *self {}
-        }
-
-        pub fn ram_size(&self) -> u64 {
-            match *self {}
-        }
-
-        pub fn ram_runs(&self) -> Vec<(u64, u64)> {
-            match *self {}
-        }
-    }
-
-    impl MemoryOps<PhysAddr> for VmHandle {
-        fn read_bytes(&self, _addr: PhysAddr, _buf: &mut [u8]) -> Result<()> {
-            match *self {}
-        }
-
-        fn write_bytes(&self, _addr: PhysAddr, _buf: &[u8]) -> Result<()> {
-            match *self {}
-        }
-    }
-}
+use crate::base::wasi as platform;
 
 pub use platform::VmHandle;

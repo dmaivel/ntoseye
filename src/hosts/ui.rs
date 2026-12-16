@@ -12,6 +12,8 @@ use crate::backend::dbg_backend::{thread_kind, thread_label};
 use crate::base::bytes::before_nul;
 use crate::base::disasm::{AsmKind, AsmToken};
 use crate::base::types::VirtAddr;
+#[cfg(target_os = "wasi")]
+use crate::base::wasi::hostname;
 
 /// Absolute address: bare 16-digit, default foreground. Never format a
 /// `VirtAddr` with `{:#x}` for display; route it through here so the styling
@@ -215,12 +217,6 @@ fn hostname() -> String {
         }
         _ => String::new(),
     }
-}
-
-/// A WASI module has no machine name to give.
-#[cfg(target_os = "wasi")]
-fn hostname() -> String {
-    String::new()
 }
 
 #[cfg(windows)]

@@ -11,12 +11,13 @@
 
 mod fetch;
 mod progress;
+mod repl;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 
 use ntoseye::TargetSpec;
-use ntoseye::hosts::embedded::LineRepl;
+use repl::LineRepl;
 
 thread_local! {
     static REPL: RefCell<Option<LineRepl>> = const { RefCell::new(None) };

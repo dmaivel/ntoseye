@@ -295,21 +295,7 @@ impl Guest {
         // WASI starts no threads: the fetches run here, before the load
         // returns, and their modules are loaded or failed when it does.
         if cfg!(target_os = "wasi") {
-            let stale =
-                Self::complete_module_symbol_loads(symbols, deferred, dtb, &mut report, false);
-            for module in &stale {
-                symbols.forget_module_identity(module);
-                Self::apply_module_symbol_status(
-                    symbols,
-                    &mut report,
-                    dtb,
-                    module,
-                    ModuleSymbolStatus::Failed(
-                        "remembered PDB no longer matches the image; run .reload <module>"
-                            .to_string(),
-                    ),
-                );
-            }
+            Self::complete_fetches(symbols, deferred, dtb, &mut report, false);
             return report;
         }
         let names = deferred.module_names();
@@ -338,21 +324,7 @@ impl Guest {
             .spawn(move || {
                 let symbols = store;
                 let mut report = ModuleSymbolLoadReport::new(deferred.len());
-                let stale =
-                    Self::complete_module_symbol_loads(&symbols, deferred, dtb, &mut report, true);
-                for module in &stale {
-                    symbols.forget_module_identity(module);
-                    Self::apply_module_symbol_status(
-                        &symbols,
-                        &mut report,
-                        dtb,
-                        module,
-                        ModuleSymbolStatus::Failed(
-                            "remembered PDB no longer matches the image; run .reload <module>"
-                                .to_string(),
-                        ),
-                    );
-                }
+                Self::complete_fetches(&symbols, deferred, dtb, &mut report, true);
                 symbols.push_notice(Notice::info(format!(
                     "background symbol fetch finished for {}: {} loaded, {} failed",
                     names.join(", "),
@@ -373,6 +345,31 @@ impl Guest {
             )));
         }
         report
+    }
+
+    /// Download what `deferred` fetches and load it; a module whose
+    /// remembered PDB turns out not to match its image is forgotten and
+    /// failed, since this late it is not rediscovered.
+    fn complete_fetches(
+        symbols: &SymbolStore,
+        deferred: ModuleSymbolPlan,
+        dtb: Dtb,
+        report: &mut ModuleSymbolLoadReport,
+        background: bool,
+    ) {
+        let stale = Self::complete_module_symbol_loads(symbols, deferred, dtb, report, background);
+        for module in &stale {
+            symbols.forget_module_identity(module);
+            Self::apply_module_symbol_status(
+                symbols,
+                report,
+                dtb,
+                module,
+                ModuleSymbolStatus::Failed(
+                    "remembered PDB no longer matches the image; run .reload <module>".to_string(),
+                ),
+            );
+        }
     }
 
     /// Discovery half of a symbol load: read each module's debug directory

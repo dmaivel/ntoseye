@@ -4,8 +4,6 @@ pub mod cli;
 pub mod configure;
 #[cfg(feature = "dap")]
 pub mod dap;
-#[cfg(feature = "repl")]
-pub mod embedded;
 #[cfg(feature = "gdbserver")]
 pub mod gdbserver;
 #[cfg(feature = "mcp")]

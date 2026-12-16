@@ -1,16 +1,16 @@
-//! A host handed the prompt's lines one at a time by its embedder, which
-//! owns the terminal and the line editing: the WASI build's (`web/`), whose
-//! page has no stdin to block on. Each line runs as if typed at the
-//! interactive prompt, and prints to stdout as the plain REPL does.
+//! The prompt, handed its lines one at a time by the page, which owns the
+//! terminal and the line editing and has no stdin to block on. Each line
+//! runs as if typed at the interactive prompt, and prints to stdout as the
+//! plain REPL does.
 
 use std::sync::atomic::Ordering;
 
-use crate::TargetSpec;
-use crate::base::diagnostics::{print_error, print_notice};
-use crate::base::error::Result;
-use crate::base::output::{drop_leading_blank_lines, log_input_line, separate_prompt};
-use crate::hosts::repl::{DispatchContext, Flow, ReplState, ReplStore, open_session};
-use crate::session::Session;
+use ntoseye::TargetSpec;
+use ntoseye::base::diagnostics::{print_error, print_notice};
+use ntoseye::base::error::Result;
+use ntoseye::base::output::{drop_leading_blank_lines, log_input_line, separate_prompt, write_fmt};
+use ntoseye::hosts::repl::{DispatchContext, Flow, ReplState, ReplStore, open_session};
+use ntoseye::session::Session;
 
 /// A session and the REPL state its lines run in, between lines.
 pub struct LineRepl {
@@ -24,7 +24,7 @@ impl LineRepl {
     /// then the warnings the attach raised (unreadable PRCB contexts, a
     /// corrupt triage signature), as the CLI does before its first prompt.
     pub fn open(spec: &TargetSpec) -> Result<Self> {
-        let mut session = open_session(spec, &mut |line| outln!("{line}"))?;
+        let mut session = open_session(spec, &mut |line| write_fmt(format_args!("{line}\n")))?;
         for notice in session.take_notices() {
             print_notice(&notice);
         }

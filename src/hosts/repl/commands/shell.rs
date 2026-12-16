@@ -97,13 +97,7 @@ fn shell(
 /// print what it writes.
 fn run_host_command(command: &str, input: Option<String>) {
     // WASI starts no processes: the spawn below fails and says so.
-    #[cfg(target_os = "wasi")]
-    let mut shell = {
-        let mut shell = Command::new("sh");
-        shell.args(["-c", "--", command]);
-        shell
-    };
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "wasi"))]
     let mut shell = {
         let mut shell = Command::new("sh");
         // `--` so a command starting with `-` is not read as sh options.

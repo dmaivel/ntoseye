@@ -14,3 +14,5 @@ pub mod ntstatus;
 pub mod process;
 pub mod time;
 pub mod types;
+#[cfg(target_os = "wasi")]
+pub(crate) mod wasi;

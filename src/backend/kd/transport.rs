@@ -18,46 +18,8 @@ pub(crate) use pipe::{create_test_server, wait_for_client};
 pub type SerialStream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 pub type SerialStream = pipe::PipeStream;
-/// WASI has no socket or pipe to reach a KDCOM stream through: a stream that
-/// never exists, so the KD backend builds but never connects.
 #[cfg(target_os = "wasi")]
-pub enum SerialStream {}
-
-#[cfg(target_os = "wasi")]
-impl SerialStream {
-    pub fn connect(_path: &str) -> io::Result<Self> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "a WASI build has no KD serial transport",
-        ))
-    }
-
-    pub fn try_clone(&self) -> io::Result<Self> {
-        match *self {}
-    }
-
-    pub fn set_read_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
-        match *self {}
-    }
-}
-
-#[cfg(target_os = "wasi")]
-impl Read for SerialStream {
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-        match *self {}
-    }
-}
-
-#[cfg(target_os = "wasi")]
-impl Write for SerialStream {
-    fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
-        match *self {}
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match *self {}
-    }
-}
+pub use crate::base::wasi::SerialStream;
 
 pub enum KdTransport {
     Serial(SerialStream),

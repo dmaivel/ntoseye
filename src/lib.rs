@@ -14,14 +14,10 @@ use crate::backend::kd::{self, KdMemorySource};
 use crate::base::error::{Error, Result};
 
 pub const DEFAULT_GDB_ADDR: &str = "127.0.0.1:1234";
-#[cfg(unix)]
+#[cfg(not(windows))]
 pub const DEFAULT_KD_SOCKET: &str = "/tmp/ntoseye-kd.sock";
 #[cfg(windows)]
 pub const DEFAULT_KD_SOCKET: &str = r"\\.\pipe\ntoseye-kd";
-/// WASI has no KD transport (see `backend::kd::transport`); the name only
-/// fills in the default.
-#[cfg(target_os = "wasi")]
-pub const DEFAULT_KD_SOCKET: &str = "ntoseye-kd";
 pub const DEFAULT_KDNET_ADDR: &str = "0.0.0.0:50000";
 
 /// A live debug transport. The one enum every host (CLI, MCP, Python SDK)
