@@ -243,6 +243,94 @@ jobs:
           path: python/dist/*.whl
           if-no-files-found: error
 
+  # Project-owned: the browser build (web/), as one zip that runs anywhere
+  # with Python 3: the WASI module, the page, and serve.py. The zip's
+  # serve.py serves only the module beside it: in a checkout it looks in
+  # ../target/, which from an unpacked zip is whatever directory it landed
+  # next to. Like the wheels, its artifact name starts with "artifacts-" so
+  # the host job attaches it to the GitHub Release.
+  build-web:
+    needs:
+      - plan
+      - validate-release
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - name: Build the WASI module
+        run: cargo build --locked --release --target wasm32-wasip1 -p ntoseye-web
+      - name: Package ntoseye-web.zip
+        run: |
+          stage="$RUNNER_TEMP/stage/ntoseye-web"
+          mkdir -p "$stage"
+          cp -r web/www web/serve.py web/README.md LICENSE "$stage/"
+          cp target/wasm32-wasip1/release/ntoseye_web.wasm "$stage/"
+          # Point the zip's serve.py at the module beside it, and fail if
+          # the line to rewrite is gone or any ../target path is left.
+          python3 -I - "$stage/serve.py" <<'EOF'
+          import sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          text = path.read_text()
+          old = 'DEFAULT_WASM = HERE.parent / "target" / "wasm32-wasip1" / "release" / "ntoseye_web.wasm"\n'
+          new = 'DEFAULT_WASM = HERE / "ntoseye_web.wasm"\n'
+          if text.count(old) != 1:
+              sys.exit("serve.py: the DEFAULT_WASM line to rewrite was not found exactly once")
+          text = text.replace(old, new)
+          if "HERE.parent" in text:
+              sys.exit("serve.py still refers to a path outside its directory")
+          path.write_text(text)
+          EOF
+          mkdir -p dist-web
+          (cd "$RUNNER_TEMP/stage" && zip -r -X "$GITHUB_WORKSPACE/dist-web/ntoseye-web.zip" ntoseye-web)
+          unzip -l dist-web/ntoseye-web.zip
+      # Unpack the zip elsewhere and serve it as a user would: the page and
+      # the module must both come back from serve.py's defaults.
+      - name: Smoke-test the zip
+        run: |
+          unpacked="$RUNNER_TEMP/unpacked"
+          mkdir -p "$unpacked"
+          unzip -q dist-web/ntoseye-web.zip -d "$unpacked"
+          python3 -I "$unpacked/ntoseye-web/serve.py" --no-cache --port 8765 &
+          server=$!
+          trap 'kill $server' EXIT
+          for _ in $(seq 50); do
+            curl -sf -o /dev/null http://127.0.0.1:8765/ && break
+            sleep 0.2
+          done
+          curl -sf -o /dev/null http://127.0.0.1:8765/
+          curl -sf -o /dev/null http://127.0.0.1:8765/worker.js
+          curl -sf -o "$RUNNER_TEMP/served.wasm" http://127.0.0.1:8765/ntoseye_web.wasm
+          cmp "$RUNNER_TEMP/served.wasm" target/wasm32-wasip1/release/ntoseye_web.wasm
+          kill $server; wait $server || true; trap - EXIT
+          # With its own module gone, the zip's serve.py must answer 404,
+          # not serve a module from ../target/ beside the unpacked directory.
+          rm "$unpacked/ntoseye-web/ntoseye_web.wasm"
+          mkdir -p "$unpacked/target/wasm32-wasip1/release"
+          echo decoy > "$unpacked/target/wasm32-wasip1/release/ntoseye_web.wasm"
+          python3 -I "$unpacked/ntoseye-web/serve.py" --no-cache --port 8765 &
+          server=$!
+          trap 'kill $server' EXIT
+          for _ in $(seq 50); do
+            curl -sf -o /dev/null http://127.0.0.1:8765/ && break
+            sleep 0.2
+          done
+          status="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ntoseye_web.wasm)"
+          test "$status" = 404 || {
+            echo "the zip's serve.py answered $status for a module it does not have" >&2
+            exit 1
+          }
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-web
+          path: dist-web/ntoseye-web.zip
+          if-no-files-found: error
+
   # Build and packages all the platform-specific things
   build-local-artifacts:
     name: build-local-artifacts (${{ join(matrix.targets, ', ') }})
@@ -377,10 +465,11 @@ jobs:
       - build-global-artifacts
       - validate-release
       - build-python-wheels
-    # Only publish a GitHub Release after the binaries, the installers and the
-    # wheels all built: a release always has them, so a skipped build is a
-    # failure, not "nothing to build".
-    if: ${{ always() && needs.plan.result == 'success' && needs.validate-release.result == 'success' && needs.build-python-wheels.result == 'success' && needs.plan.outputs.publishing == 'true' && needs.build-global-artifacts.result == 'success' && needs.build-local-artifacts.result == 'success' }}
+      - build-web
+    # Only publish a GitHub Release after the binaries, the installers, the
+    # wheels and the web zip all built: a release always has them, so a
+    # skipped build is a failure, not "nothing to build".
+    if: ${{ always() && needs.plan.result == 'success' && needs.validate-release.result == 'success' && needs.build-python-wheels.result == 'success' && needs.build-web.result == 'success' &&needs.plan.outputs.publishing == 'true' && needs.build-global-artifacts.result == 'success' && needs.build-local-artifacts.result == 'success' }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     runs-on: "ubuntu-22.04"

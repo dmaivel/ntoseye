@@ -18,7 +18,15 @@ web/
 
 ## Run it
 
-You need the `wasm32-wasip1` target and Python 3.
+Each GitHub release has `ntoseye-web.zip`: the module already built, the
+page, and `serve.py`. With Python 3, unpack it and run:
+
+```sh
+python3 ntoseye-web/serve.py               # http://127.0.0.1:8000/
+```
+
+To build it from a checkout instead, you need the `wasm32-wasip1` target and
+Python 3.
 
 ```sh
 rustup target add wasm32-wasip1
@@ -35,7 +43,7 @@ prompt.
 | Option | Default | Meaning |
 |---|---|---|
 | `--port`, `--bind` | `8000`, `127.0.0.1` | where to listen |
-| `--wasm` | `target/wasm32-wasip1/release/ntoseye_web.wasm` | the module to serve |
+| `--wasm` | `target/wasm32-wasip1/release/ntoseye_web.wasm`; in `ntoseye-web.zip`, only `ntoseye_web.wasm` beside `serve.py` | the module to serve |
 | `--upstream` | `https://msdl.microsoft.com/download/symbols` | the symbol server to proxy |
 | `--cache DIR` | `~/.ntoseye/symbols` | keep proxied files in `DIR` and serve them from there next time |
 | `--no-cache` | | keep no files; every request goes upstream |
