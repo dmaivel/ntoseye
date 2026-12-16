@@ -3,12 +3,15 @@
 //! columns): a wider line, which the page's terminal shows on one row, is
 //! counted as two, and clearing it erased the line above. Each bar ntoseye
 //! shows (`output::set_progress_hook`) draws instead to a terminal whose
-//! width the page reports.
+//! width the page reports, but for downloads, which the fetcher draws
+//! itself (see [`crate::fetch`]).
 
 use std::io::{self, Write};
 
 use indicatif::{ProgressDrawTarget, ProgressStyle, TermLike, WeakProgressBar};
 use ntoseye::base::output;
+
+use crate::fetch;
 
 #[link(wasm_import_module = "ntoseye_host")]
 unsafe extern "C" {
@@ -24,21 +27,26 @@ pub fn install() {
     output::set_progress_hook(follow);
 }
 
+/// The page's terminal, for bars of the module's own.
+pub fn page_target() -> ProgressDrawTarget {
+    ProgressDrawTarget::term_like_with_hz(Box::new(PageTerm), REFRESH_HZ)
+}
+
 fn follow(bar: WeakProgressBar, label: &'static str) {
+    if label == fetch::DOWNLOAD_LABEL {
+        return;
+    }
     let Some(bar) = bar.upgrade() else {
         return;
     };
     // Labeled as at the native prompt, until its task gives it a style. Set
     // while the bar is still hidden, so nothing is drawn before the task's
-    // first update: a download found locally never shows.
+    // first update.
     if let Ok(style) = ProgressStyle::with_template("{prefix} [{wide_bar}] {pos}/{len}") {
         bar.set_style(style.progress_chars("#-"));
     }
     bar.set_prefix(label);
-    bar.set_draw_target(ProgressDrawTarget::term_like_with_hz(
-        Box::new(PageTerm),
-        REFRESH_HZ,
-    ));
+    bar.set_draw_target(page_target());
 }
 
 /// The page's terminal, through stderr, at the width it reports.

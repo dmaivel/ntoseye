@@ -1,15 +1,23 @@
 //! Symbol downloads through the page: the module has no sockets, so the
 //! page fetches each URL (from its own origin, where `/symbols` is proxied
 //! to Microsoft's server, so no request needs CORS) and the module waits on
-//! it in short steps, drawing its progress between them. A batch's URLs
-//! are all started at once (see [`Fetcher::prefetch`]) and taken in the
-//! order ntoseye asks for them.
+//! it in short steps. A batch's URLs are all started at once (see
+//! [`Fetcher::prefetch`]) and taken in the order ntoseye asks for them.
+//!
+//! ntoseye takes a batch's downloads one at a time here (there are no
+//! threads), so its own bar would show only the one it waits on. The
+//! fetcher draws them instead: a line for each request the page has under
+//! way, as a native session shows its parallel downloads, redrawn while
+//! ntoseye waits on any of them.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use ntoseye::base::error::{Error, Result};
 use ntoseye::nt::symbols::download::{Fetcher, set_fetcher};
+
+use crate::progress;
 
 /// How long [`PageFetcher::get`] waits before reporting progress again.
 const WAIT_MS: u32 = 100;
@@ -38,7 +46,10 @@ const NO_RESPONSE: u32 = 1;
 /// Install the page's fetcher for every download ntoseye makes.
 pub fn install() {
     // Installed by the first open; later ones find it there.
-    let _ = set_fetcher(Box::new(PageFetcher::default()));
+    let _ = set_fetcher(Box::new(PageFetcher {
+        started: Mutex::default(),
+        bars: MultiProgress::with_draw_target(progress::page_target()),
+    }));
 }
 
 /// One request the page runs, released when dropped.
@@ -77,19 +88,85 @@ impl Drop for Request {
     }
 }
 
-#[derive(Default)]
+/// A download ntoseye's own bars show: [`progress`] leaves these hidden.
+pub const DOWNLOAD_LABEL: &str = "downloading symbols";
+
+/// A request with its line among the page's download bars, shown once the
+/// body's length is known (or some of it has come) and gone once it is
+/// done. Shown before, a bar of length 0 is a full one, and a file the
+/// server does not have, or one still queued in the browser, draws none.
+struct Download {
+    request: Request,
+    name: String,
+    bars: MultiProgress,
+    bar: Option<ProgressBar>,
+}
+
+impl Download {
+    fn start(url: &str, bars: &MultiProgress) -> Self {
+        Self {
+            request: Request::start(url),
+            name: url.rsplit('/').next().unwrap_or(url).to_owned(),
+            bars: bars.clone(),
+            bar: None,
+        }
+    }
+
+    /// Poll the request and redraw its line.
+    fn update(&mut self) -> (u32, u64, Option<u64>) {
+        let (status, received, total) = self.request.poll();
+        if status != RUNNING {
+            self.hide();
+        } else if total.is_some() || received > 0 {
+            let bar = self.bar.get_or_insert_with(|| {
+                let bar = self.bars.add(ProgressBar::new(0));
+                // ntoseye's style for a download (nt::symbols::download).
+                if let Ok(style) =
+                    ProgressStyle::with_template("{msg} [{bar:40}] {bytes}/{total_bytes} ({eta})")
+                {
+                    bar.set_style(style.progress_chars("#-"));
+                }
+                bar.set_message(format!("{:<32}", self.name));
+                bar
+            });
+            bar.set_length(total.unwrap_or(received));
+            bar.set_position(received);
+        }
+        (status, received, total)
+    }
+
+    fn hide(&mut self) {
+        if let Some(bar) = self.bar.take() {
+            bar.finish_and_clear();
+            self.bars.remove(&bar);
+        }
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.hide();
+    }
+}
+
 struct PageFetcher {
     /// The batch's requests not yet asked for, by URL.
-    started: Mutex<HashMap<String, Request>>,
+    started: Mutex<HashMap<String, Download>>,
+    /// A line for each download under way.
+    bars: MultiProgress,
 }
 
 impl Fetcher for PageFetcher {
     fn get(&self, url: &str, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>> {
         let started = self.started.lock().unwrap().remove(url);
-        let request = started.unwrap_or_else(|| Request::start(url));
+        let mut download = started.unwrap_or_else(|| Download::start(url, &self.bars));
         let (status, received) = loop {
-            let (status, received, total) = request.poll();
+            let (status, received, total) = download.update();
             progress(received, total);
+            // The batch's other downloads run on meanwhile.
+            for other in self.started.lock().unwrap().values_mut() {
+                other.update();
+            }
             if status != RUNNING {
                 break (status, received);
             }
@@ -97,7 +174,7 @@ impl Fetcher for PageFetcher {
             unsafe { http_wait(WAIT_MS) };
         };
         match status {
-            200..300 => request.body(received),
+            200..300 => download.request.body(received),
             NO_RESPONSE => Err(Error::DebugInfo(format!("{url}: request failed"))),
             status => Err(Error::DebugInfo(format!("{url}: HTTP status {status}"))),
         }
@@ -108,8 +185,9 @@ impl Fetcher for PageFetcher {
         // Keep what is already running; drop (and stop) what is not asked for.
         let mut previous = std::mem::take(&mut *started);
         for url in urls {
-            let request = previous.remove(url).unwrap_or_else(|| Request::start(url));
-            started.insert(url.clone(), request);
+            let download =
+                (previous.remove(url)).unwrap_or_else(|| Download::start(url, &self.bars));
+            started.insert(url.clone(), download);
         }
     }
 }
