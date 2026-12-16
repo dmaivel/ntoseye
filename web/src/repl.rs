@@ -3,6 +3,7 @@
 //! runs as if typed at the interactive prompt, and prints to stdout as the
 //! plain REPL does.
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use ntoseye::TargetSpec;
@@ -12,6 +13,7 @@ use ntoseye::base::output::{drop_leading_blank_lines, log_input_line, separate_p
 use ntoseye::hosts::repl::{
     DispatchContext, Flow, MyCompleter, ReplState, ReplStore, Suggestion, TargetLoan, open_session,
 };
+use ntoseye::hosts::ui::muted;
 use ntoseye::session::Session;
 
 use crate::progress;
@@ -24,11 +26,20 @@ pub struct LineRepl {
 }
 
 impl LineRepl {
-    /// Open `spec`, printing the session's progress lines as they come,
+    /// Open the dump at `path` as the CLI opens one before its first
+    /// prompt: a line naming it, the session's progress lines as they come,
     /// then the warnings the attach raised (unreadable PRCB contexts, a
-    /// corrupt triage signature), as the CLI does before its first prompt.
-    pub fn open(spec: &TargetSpec) -> Result<Self> {
-        let mut session = open_session(spec, &mut |line| write_fmt(format_args!("{line}\n")))?;
+    /// corrupt triage signature), set apart from the prompt by a blank line.
+    pub fn open(path: &Path) -> Result<Self> {
+        drop_leading_blank_lines();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mib = std::fs::metadata(path).map_or(0.0, |meta| meta.len() as f64 / 1048576.0);
+        write_fmt(format_args!(
+            "{}\n",
+            muted(&format!("opening {name} ({mib:.1} MiB)"))
+        ));
+        let spec = TargetSpec::Dump(path.to_owned());
+        let mut session = open_session(&spec, &mut |line| write_fmt(format_args!("{line}\n")))?;
         for notice in session.take_notices() {
             print_notice(&notice);
         }
@@ -44,6 +55,7 @@ impl LineRepl {
             state.caches.refresh_loaded_symbols(&state.ctx.target);
             state.caches.refresh_expression_context(&state.ctx.target);
         });
+        separate_prompt();
         Ok(repl)
     }
 

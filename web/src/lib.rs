@@ -15,9 +15,9 @@ mod progress;
 mod repl;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::Path;
 
-use ntoseye::TargetSpec;
+use ntoseye::base::diagnostics::print_error;
 use ntoseye::hosts::repl::Suggestion;
 use repl::LineRepl;
 
@@ -84,13 +84,13 @@ pub unsafe extern "C" fn ntoseye_open(path: *const u8, len: usize) -> i32 {
     progress::install();
     REPL.with_borrow_mut(|repl| {
         *repl = None;
-        match LineRepl::open(&TargetSpec::Dump(PathBuf::from(path))) {
+        match LineRepl::open(Path::new(&path)) {
             Ok(opened) => {
                 *repl = Some(opened);
                 0
             }
             Err(error) => {
-                eprintln!("error: {error}");
+                print_error(error);
                 -1
             }
         }
