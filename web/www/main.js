@@ -95,14 +95,19 @@ const history = [];
 let historyIndex = 0;
 // While the worker runs a line (or opens a dump), typing is not echoed.
 let busy = true;
+// Until the worker has loaded the module. A dump picked meanwhile waits in
+// `pending` and opens once the module is ready, so the module's download
+// overlaps the time it takes to pick a file.
+let loading = true;
+let pending = null;
 // The worker's Ctrl+C flag (worker.js), when the page has shared memory.
 let interrupt = null;
 
-// Everything that starts work (opening a dump, the shortcuts) is greyed
-// out while the module loads, opens a dump or runs a line.
+// Opening a dump is greyed out while one opens or a line runs, and the
+// shortcuts too while no dump is open.
 function setBusy(value) {
   busy = value;
-  fileInput.disabled = value;
+  fileInput.disabled = value && !loading;
   const idle = !value && prompt;
   for (const button of commandButtons) button.disabled = !idle;
   shortcutsSummary.setAttribute("aria-disabled", String(!idle));
@@ -345,7 +350,12 @@ worker.onmessage = ({ data }) => {
   switch (data.type) {
     case "ready":
       interrupt = data.interrupt;
+      loading = false;
       setBusy(false);
+      if (pending) {
+        open(pending);
+        pending = null;
+      }
       break;
     case "out":
       term.write(data.data);
@@ -388,6 +398,7 @@ function stop(message) {
   prompt = "";
   term.writeln(`\r\n\x1b[31m${message}\x1b[0m`);
   term.writeln("The module stopped; reload the page to start again.");
+  loading = false;
   setBusy(true);
   interrupt = null;
 }
@@ -456,6 +467,10 @@ function leaveLine() {
 }
 
 async function open(file) {
+  if (loading) {
+    pending = file;
+    return;
+  }
   if (busy) return;
   if (file.size > MAX_DUMP_BYTES) {
     const gib = (file.size / 2 ** 30).toFixed(1);

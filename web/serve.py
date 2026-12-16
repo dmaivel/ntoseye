@@ -67,11 +67,15 @@ NO_FOLLOW = urllib.request.build_opener(KeepRedirect)
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     server_version = "ntoseye-web"
+    # The page's worker compiles the module as it streams in, which a
+    # browser does only for this type.
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm": "application/wasm"}
 
     def __init__(self, *args, config: argparse.Namespace, **kwargs):
         self.config = config
         # The page and the module are rebuilt during development: the
-        # browser asks again each time, unless a response says otherwise.
+        # browser checks each time whether they changed (Last-Modified),
+        # unless a response says otherwise.
         self.cache_control = "no-cache"
         super().__init__(*args, directory=str(HERE / "www"), **kwargs)
 
@@ -86,15 +90,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
-        if path == "/ntoseye_web.wasm":
-            if not self.config.wasm.is_file():
-                self.send_error(404, "ntoseye_web.wasm is not built; see README.md beside serve.py")
-                return
-            self.send_file(self.config.wasm, "application/wasm")
-        elif path.startswith("/symbols/"):
+        if path.startswith("/symbols/"):
             self.proxy_symbol(path)
-        else:
-            super().do_GET()
+            return
+        if path == "/ntoseye_web.wasm" and not self.config.wasm.is_file():
+            self.send_error(404, "ntoseye_web.wasm is not built; see README.md beside serve.py")
+            return
+        super().do_GET()
+
+    def translate_path(self, path: str) -> str:
+        # The module is served from --wasm rather than www/, by the same
+        # code as the page's files, which answers a browser that already
+        # has the current one with 304.
+        if path.split("?", 1)[0] == "/ntoseye_web.wasm":
+            return str(self.config.wasm)
+        return super().translate_path(path)
 
     def send_file(self, path: Path, content_type: str) -> None:
         with open(path, "rb") as handle:

@@ -66,7 +66,7 @@
       text-underline-offset: 0.25em;
     }
     button:hover:not(:disabled), .link:hover { text-decoration-color: currentColor; }
-    /* Greyed out while the module loads, opens a dump or runs a line. */
+    /* Greyed out while a dump opens or a line runs, and the shortcuts while no dump is open. */
     button:disabled, .link:has(input:disabled), summary[aria-disabled="true"] { color: var(--faint); text-decoration: none; cursor: default; }
     /* Common commands, in a menu: a click runs one at the prompt. */
     #shortcuts { position: relative; }
@@ -140,7 +140,7 @@
     <strong>ntoseye</strong>
     <span class="divider" aria-hidden="true"></span>
     <nav>
-      <label class="link">open dump<input id="file" type="file" accept=".dmp" hidden disabled></label>
+      <label class="link">open dump<input id="file" type="file" accept=".dmp" hidden></label>
       <details id="shortcuts">
         <summary class="link" aria-disabled="true">shortcuts</summary>
         <div class="menu">
