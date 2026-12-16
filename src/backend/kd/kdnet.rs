@@ -1062,7 +1062,14 @@ mod tests {
             let mut answer = vec![0u8; ack.len()];
             host.read_exact(&mut answer).unwrap();
         };
-        let short = |waited: Duration, limit: Duration| waited >= limit && waited < limit * 2;
+        // Each wait is timed from just before what starts it (the request
+        // going out, the target's ACK coming in), since the host's deadline
+        // starts there and not when the test starts reading. The socket
+        // timeout that ends a read can still expire a timer tick early on
+        // Windows (15.6 ms).
+        let tick = Duration::from_millis(16);
+        let short =
+            |waited: Duration, limit: Duration| waited + tick >= limit && waited < limit * 2;
         // The target's last packet, which it sends again until our ACK of it
         // reaches it.
         let last = kd_data_packet_with_id(0x29a958, b"last");
@@ -1083,15 +1090,17 @@ mod tests {
         };
         target_sends_last(&mut host);
 
+        let sent = Instant::now();
         host.write_all(&request).unwrap();
         host.flush().unwrap();
-        let unacked = wait(&mut host);
+        wait(&mut host);
+        let unacked = sent.elapsed();
         assert!(short(unacked, ACK_WAIT), "{unacked:?}");
+        let ack_sent = Instant::now();
         target_acks(&mut host);
-        let acked = Instant::now();
         target_sends_last(&mut host);
         wait(&mut host);
-        let unanswered = acked.elapsed();
+        let unanswered = ack_sent.elapsed();
         assert!(short(unanswered, REPLY_WAIT), "{unanswered:?}");
 
         host.write_all(&request).unwrap();
@@ -1104,7 +1113,7 @@ mod tests {
         .unwrap();
         host.flush().unwrap();
         let resent = wait(&mut host);
-        assert!(resent >= read_timeout, "{resent:?}");
+        assert!(resent + tick >= read_timeout, "{resent:?}");
     }
 
     #[test]
