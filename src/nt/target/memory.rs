@@ -4,7 +4,6 @@
 use super::mm::{AddressKind, AddressModule, MemoryRegionInfo, PfnSelector};
 use super::{CODE_BITNESS_AMD64, CODE_BITNESS_X86, StringDescriptor, Target};
 use ntoseye_macros::record;
-use std::sync::atomic::Ordering;
 
 use crate::{
     backend::phys::PhysMem,
@@ -503,7 +502,7 @@ impl Target {
         }
         let mut offset = 0usize;
         while offset + pattern.len() <= length {
-            if self.interrupt.load(Ordering::Relaxed) {
+            if self.interrupted() {
                 result.stopped = Some(SearchStop::Interrupted);
                 break;
             }
@@ -559,7 +558,7 @@ impl Target {
         };
         let mut offset = 0usize;
         while offset < length {
-            if self.interrupt.load(Ordering::Relaxed) {
+            if self.interrupted() {
                 result.stopped = Some(SearchStop::Interrupted);
                 break;
             }
@@ -631,7 +630,7 @@ impl Target {
             let mut pfn = base.max(first);
             let end = base.saturating_add(count).min(last.saturating_add(1));
             while pfn < end {
-                if self.interrupt.load(Ordering::Relaxed) {
+                if self.interrupted() {
                     result.stopped = Some(SearchStop::Interrupted);
                     break 'runs;
                 }

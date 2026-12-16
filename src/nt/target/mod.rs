@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 #[cfg(test)]
 use parking_lot::Mutex;
@@ -108,6 +108,18 @@ impl InterruptRequester {
     pub fn clear(&self) {
         self.flag.store(false, Ordering::SeqCst);
     }
+}
+
+/// Where an embedder's Ctrl+C arrives when it cannot raise
+/// [`Target::interrupt`] itself while a command runs: the WASI module's
+/// page shares no memory with it, and cannot call in until the command
+/// returns. The source answers whether a request came since it last did.
+static INTERRUPT_SOURCE: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Have [`Target::interrupted`] ask `source` for interrupts from now on;
+/// false (and `source` unused) if one is already installed.
+pub fn set_interrupt_source(source: fn() -> bool) -> bool {
+    INTERRUPT_SOURCE.set(source).is_ok()
 }
 
 pub struct Target {
@@ -914,8 +926,14 @@ impl Target {
             .unwrap_or(DTB_IDENTITY)
     }
 
-    /// Whether the host has asked long-running work to stop.
+    /// Whether the host has asked long-running work to stop. An installed
+    /// [`set_interrupt_source`] is asked first, and a request it reports is
+    /// raised as Ctrl+C raises one.
     pub fn interrupted(&self) -> bool {
+        if INTERRUPT_SOURCE.get().is_some_and(|source| source()) {
+            self.interrupt_requests.fetch_add(1, Ordering::SeqCst);
+            self.interrupt.store(true, Ordering::SeqCst);
+        }
         self.interrupt.load(Ordering::Relaxed)
     }
 
