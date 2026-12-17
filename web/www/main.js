@@ -412,6 +412,12 @@ function stop(message) {
 // stops it.
 const downloads = new Map();
 
+// A download that receives nothing for this long is given up, as ntoseye's
+// own client gives up a read after 30 s (reqwest's default), and ntoseye
+// goes on without the file. The wait starts at the response, not the
+// request: the browser may queue a request behind others to the same host.
+const STALL_MS = 30_000;
+
 // Fetch `url`, keeping its body and `control`'s counts current for the
 // progress bar, and wake the worker when it is done.
 async function fetchFor({ handle, url, control, finished }) {
@@ -420,6 +426,11 @@ async function fetchFor({ handle, url, control, finished }) {
   const download = { state, abort: new AbortController(), chunks: [] };
   downloads.set(handle, download);
   let result = 1; // no response
+  let stall;
+  const expectMore = () => {
+    clearTimeout(stall);
+    stall = setTimeout(() => download.abort.abort(), STALL_MS);
+  };
   try {
     const response = await fetch(url, { signal: download.abort.signal });
     result = response.status;
@@ -427,9 +438,11 @@ async function fetchFor({ handle, url, control, finished }) {
       const length = Number(response.headers.get("Content-Length"));
       if (length > 0) Atomics.store(counts, 1, BigInt(length));
       let received = 0;
+      expectMore();
       for (const reader = response.body.getReader(); ; ) {
         const { done, value } = await reader.read();
         if (done) break;
+        expectMore();
         download.chunks.push(value);
         received += value.length;
         Atomics.store(counts, 0, BigInt(received));
@@ -438,8 +451,9 @@ async function fetchFor({ handle, url, control, finished }) {
       if (length > 0 && received !== length) result = 1;
     }
   } catch {
-    result = 1; // no response, a cut-off body, or stopped
+    result = 1; // no response, a cut-off or stalled body, or stopped
   }
+  clearTimeout(stall);
   Atomics.store(state, 1, result);
   Atomics.store(state, 0, 1);
   Atomics.add(finished, 0, 1);
