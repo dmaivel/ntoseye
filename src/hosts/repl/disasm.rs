@@ -301,7 +301,7 @@ const DISASM_CONTEXT_INSTRUCTIONS: usize = 7;
 /// single step reveals them: on a target that `runs`, which a dump does not.
 pub fn non_resident_note(pc: u64, error: &Error, runs: bool) -> String {
     match error {
-        Error::BadVirtualAddress(_) | Error::AddressNotInDump(_) | Error::PartialRead(0)
+        Error::BadVirtualAddress(_) | Error::AddressNotInDump { .. } | Error::PartialRead(0)
             if runs =>
         {
             format!(
@@ -310,7 +310,7 @@ pub fn non_resident_note(pc: u64, error: &Error, runs: bool) -> String {
                  single-steps through the fetch)"
             )
         }
-        Error::BadVirtualAddress(_) | Error::AddressNotInDump(_) | Error::PartialRead(0) => {
+        Error::BadVirtualAddress(_) | Error::AddressNotInDump { .. } | Error::PartialRead(0) => {
             format!("  (the page holding {pc:#x} is not resident, so there is nothing to decode)")
         }
         error => format!("  (could not read memory at {pc:#x}: {error})"),

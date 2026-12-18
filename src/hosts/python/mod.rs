@@ -138,7 +138,7 @@ pub fn err(core: Error) -> PyErr {
     let kind = match core {
         Error::InvalidArgument(message) => return PyValueError::new_err(message),
         Error::BadVirtualAddress(_)
-        | Error::AddressNotInDump(_)
+        | Error::AddressNotInDump { .. }
         | Error::NotCaptured { .. }
         | Error::BadPhysicalAddress(_)
         | Error::PartialRead(_)

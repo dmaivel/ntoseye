@@ -119,7 +119,7 @@ fn disassemble(
             .read_masked(address, &mut bytes)
             .map_err(|error| match error {
                 Error::BadVirtualAddress(_)
-                | Error::AddressNotInDump(_)
+                | Error::AddressNotInDump { .. }
                 | Error::PartialRead(0) => Error::DebugInfo(format!(
                     "the page holding {:#x} is not resident, so there is nothing to decode",
                     address.0

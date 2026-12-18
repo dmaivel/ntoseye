@@ -37,8 +37,8 @@ pub fn for_each_page_chunk(
 
 /// Read a byte range page by page, preserving holes in `valid`. Unreadable
 /// pages are skipped; a running-target refusal applies to the whole range.
-/// A user-mode minidump captures memory at byte granularity, so a page it
-/// holds only part of keeps the parts it holds.
+/// A user-mode minidump and a triage dump capture memory at byte
+/// granularity, so a page one holds only part of keeps the parts it holds.
 pub fn read_page_chunks(
     start: VirtAddr,
     length: usize,
@@ -67,10 +67,16 @@ pub fn read_page_chunks(
                 }
                 // The bytes before the hole were read; read on from where
                 // the capture resumes, if that is in this chunk.
-                Err(Error::NotCaptured {
-                    address: missing,
-                    resumes,
-                }) => {
+                Err(
+                    Error::NotCaptured {
+                        address: missing,
+                        resumes,
+                    }
+                    | Error::AddressNotInDump {
+                        address: missing,
+                        resumes,
+                    },
+                ) => {
                     let within = |at: VirtAddr| {
                         at.0.checked_sub(address.0)
                             .filter(|delta| *delta <= chunk_len as u64)

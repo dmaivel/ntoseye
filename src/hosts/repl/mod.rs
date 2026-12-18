@@ -1067,7 +1067,7 @@ pub fn print_opening(ctx: &mut Session) -> Result<()> {
                 base: Some(message_data.base_address.0),
                 modules: Some(message_data.loaded_module_list.0),
             },
-            Err(Error::NtoskrnlNotFound) | Err(Error::AddressNotInDump(_)) => KernelSummary {
+            Err(Error::NtoskrnlNotFound) | Err(Error::AddressNotInDump { .. }) => KernelSummary {
                 build: None,
                 base: debugger.kernel_base().map(|base| base.0),
                 modules: None,

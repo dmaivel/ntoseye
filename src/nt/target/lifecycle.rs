@@ -478,7 +478,7 @@ fn kernel_image_still_mapped(read: Result<[u8; 2]>) -> bool {
         Err(
             Error::BadVirtualAddress(_)
             | Error::BadPhysicalAddress(_)
-            | Error::AddressNotInDump(_)
+            | Error::AddressNotInDump { .. }
             | Error::NotCaptured { .. }
             | Error::PartialRead(_)
             | Error::KdStatus { .. },

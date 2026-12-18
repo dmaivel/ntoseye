@@ -453,7 +453,7 @@ impl Session {
                 .ok()
         });
         Error::DebugInfo(match (&error, ip) {
-            (Error::BadVirtualAddress(_) | Error::AddressNotInDump(_), Some(ip)) => format!(
+            (Error::BadVirtualAddress(_) | Error::AddressNotInDump { .. }, Some(ip)) => format!(
                 "the page holding {ip:016x} is not resident, so the instruction cannot be \
                  decoded to step over it; `t` single-steps through the fetch"
             ),
@@ -1565,7 +1565,7 @@ pub fn step_over_current_breakpoint(
 
     match (breakpoints.lift(backend, debugger, bp_id), cr3) {
         (Ok(()), _) => {}
-        (Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump(_)), Some(cr3)) => {
+        (Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump { .. }), Some(cr3)) => {
             breakpoints
                 .disable_guest_memory_patch_in_address_space(backend, debugger, bp_id, cr3)?;
         }
@@ -1587,7 +1587,7 @@ pub fn step_over_current_breakpoint(
     // site unpatched with the manager still believing it is enabled.
     match breakpoints.enable(backend, debugger, bp_id) {
         Ok(()) => {}
-        Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump(_)) => {
+        Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump { .. }) => {
             // Address space no longer exists; drop the breakpoint and move on.
             breakpoints.discard(backend, bp_id)?;
             return stepped.map(Some);
