@@ -19,6 +19,7 @@ Keeping this file:
 
 - On a triage dump, `!analyze -v` lists the unloaded drivers with their names and address ranges. They were read 8 bytes early, from the list's count instead of its first entry, so the names were garbled and the ranges were wrong.
 - On a triage dump, the call stack the dump captured reads at its own addresses, from the stack pointer up. It was placed below the stack pointer instead, so the stack above it read only where another part of the dump also held it, and the memory below it read as call-stack bytes from the wrong place.
+- On a triage dump whose captured memory starts in the middle of a page, as the call stack does at the stack pointer, `k` walks past the first frame and `dq`, `db` and the other memory commands show the captured bytes of that page. The whole page read as missing, so a stack walk stopped at its first frame unless another part of the dump held the start of the page.
 
 ## v0.54.0 (2026-12-10)
 

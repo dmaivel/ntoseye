@@ -709,7 +709,7 @@ impl BreakpointManager {
                 Ok(()) => true,
                 // Nothing to restore: the page is gone, and the reinstall
                 // below fails the same way and reports it.
-                Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump(_)) => false,
+                Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump { .. }) => false,
                 Err(error) => return Err(error),
             };
             if uninstalled && matches!(&bp.backend, BreakpointBackend::Kernel { original: None }) {

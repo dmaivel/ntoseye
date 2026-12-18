@@ -351,7 +351,14 @@ impl DmpMem {
 impl DmpMem {
     fn bad_address_error(&self, addr: u64) -> Error {
         match &self.storage {
-            DmpStorage::Blocks(_) => Error::AddressNotInDump(VirtAddr(addr)),
+            // Blocks are sorted by address, and none holds `addr`: the
+            // first that starts above it is where the capture resumes.
+            DmpStorage::Blocks(blocks) => Error::AddressNotInDump {
+                address: VirtAddr(addr),
+                resumes: blocks
+                    .get(blocks.partition_point(|block| block.address <= addr))
+                    .map(|block| VirtAddr(block.address)),
+            },
             DmpStorage::Pages(_) => Error::BadPhysicalAddress(addr),
         }
     }
@@ -916,5 +923,66 @@ mod tests {
         assert_eq!(buf[0], 0xAA);
 
         assert!(mem.read_bytes(0x4100u64, &mut buf).is_err());
+    }
+
+    /// A triage dump's call stack starts at the stack pointer, in the
+    /// middle of a page, with nothing captured below it. A read that
+    /// reaches a hole names where the capture resumes, so a page read from
+    /// its start keeps the bytes the dump holds: a stack walk reads the
+    /// stack a page at a time.
+    #[test]
+    fn triage_mem_hole_names_where_the_capture_resumes() {
+        use crate::base::memory::read_page_chunks;
+
+        const PAGE: u64 = 0xffff_b885_ec12_f000;
+        let mut data = vec![0u8; 0x2000];
+        data[0x1000..0x1cd0].fill(0x5a);
+        data[0x1cd0..0x1d00].fill(0xa5);
+        let blocks = vec![
+            // The call stack, from the stack pointer to the stack's base.
+            TriageBlock {
+                address: PAGE + 0x330,
+                offset: 0x1000,
+                size: 0xcd0,
+            },
+            // A data block past a hole after the call stack.
+            TriageBlock {
+                address: PAGE + 0x2000,
+                offset: 0x1cd0,
+                size: 0x30,
+            },
+        ];
+        let mut info = make_test_info();
+        info.is_triage = true;
+        let mem = DmpMem::new_triage_for_test(data, blocks, info);
+
+        let mut buf = [0u8; 0x10];
+        match mem.read_bytes(PAGE, &mut buf) {
+            Err(Error::AddressNotInDump { address, resumes }) => {
+                assert_eq!(address, VirtAddr(PAGE));
+                assert_eq!(resumes, Some(VirtAddr(PAGE + 0x330)));
+            }
+            other => panic!("expected a hole, got {other:?}"),
+        }
+        // A read running off the call stack stops at the hole after it.
+        match mem.read_bytes(PAGE + 0xff8, &mut buf) {
+            Err(Error::AddressNotInDump { address, resumes }) => {
+                assert_eq!(address, VirtAddr(PAGE + 0x1000));
+                assert_eq!(resumes, Some(VirtAddr(PAGE + 0x2000)));
+            }
+            other => panic!("expected a hole, got {other:?}"),
+        }
+        assert!(matches!(
+            mem.read_bytes(PAGE + 0x2030, &mut buf),
+            Err(Error::AddressNotInDump { resumes: None, .. })
+        ));
+
+        let (bytes, valid) = read_page_chunks(VirtAddr(PAGE), 0x1000, |address, buf| {
+            mem.read_bytes(address.0, buf)
+        })
+        .unwrap();
+        assert!(!valid[..0x330].iter().any(|byte| *byte));
+        assert!(valid[0x330..].iter().all(|byte| *byte));
+        assert!(bytes[0x330..].iter().all(|byte| *byte == 0x5a));
     }
 }

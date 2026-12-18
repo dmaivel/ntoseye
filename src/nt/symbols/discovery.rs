@@ -245,7 +245,7 @@ impl SymbolStore {
             }),
             Ok(None) => self.plan_image_fallback(&addr_space, module_name, base_address),
             Err(Error::BadVirtualAddress(_))
-            | Err(Error::AddressNotInDump(_))
+            | Err(Error::AddressNotInDump { .. })
             | Err(Error::NotCaptured { .. })
             | Err(Error::PartialRead(_))
             | Err(Error::DebugInfo(_)) => {

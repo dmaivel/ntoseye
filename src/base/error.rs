@@ -253,8 +253,17 @@ pub enum Error {
     #[error("bad virtual address: {0:#x}")]
     BadVirtualAddress(VirtAddr),
 
-    #[error("address {0:#x} is not captured in the triage dump's memory snapshot")]
-    AddressNotInDump(VirtAddr),
+    /// A read of a triage dump's memory reached `address`, which the dump
+    /// did not capture; the bytes before it were read. `resumes` is where
+    /// captured memory starts again, `None` when nothing above does. A
+    /// triage dump captures by the byte, as a user-mode minidump does (see
+    /// [`Error::NotCaptured`]): its call stack starts at the stack pointer,
+    /// in the middle of a page.
+    #[error("address {address:#x} is not captured in the triage dump's memory snapshot")]
+    AddressNotInDump {
+        address: VirtAddr,
+        resumes: Option<VirtAddr>,
+    },
 
     /// A read of a user-mode minidump's memory reached `address`, which the
     /// dump did not capture; the bytes before it were read. `resumes` is

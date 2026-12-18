@@ -377,7 +377,7 @@ impl BreakpointManager {
             // so refusing here would reject a breakpoint the target accepts.
             let original = match memory.read_bytes(address, original.as_mut_slice()) {
                 Ok(()) => Some(original),
-                Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump(_)) => None,
+                Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump { .. }) => None,
                 Err(error) => return Err(error),
             };
             plant_target_site(
@@ -405,7 +405,7 @@ impl BreakpointManager {
         // so now instead of accepting a site that would never arm.
         match memory.read_bytes(address, original.as_mut_slice()) {
             Ok(()) => {}
-            Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump(_)) => {
+            Err(Error::BadVirtualAddress(_) | Error::AddressNotInDump { .. }) => {
                 if client.debug_traps_reach_target() && Self::stopped_in_scope(debugger, scope) {
                     plant_target_site(client, debugger, address, None)?;
                     return Ok(BreakpointBackend::Kernel { original: None });
