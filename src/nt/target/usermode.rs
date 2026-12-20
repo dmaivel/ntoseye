@@ -1913,7 +1913,7 @@ fn section_skip_reason(error: &Error) -> Option<&'static str> {
         Error::BadVirtualAddress(_) | Error::PartialRead(_) | Error::BadPhysicalAddress(_) => {
             Some("paged out")
         }
-        Error::AddressNotInDump(_) | Error::NotCaptured { .. } => Some("not in the dump"),
+        Error::AddressNotInDump { .. } | Error::NotCaptured { .. } => Some("not in the dump"),
         _ => None,
     }
 }
